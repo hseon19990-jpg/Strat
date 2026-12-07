@@ -227,6 +227,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if is_own and state == "ov_await_buyer":
         if await handle_orders_view_text(update, context, text):
             return
+    if is_own and state.startswith("os_ebx_"):
+        from .emailbot_topup import handle_ebx_text
+        if await handle_ebx_text(update, context, text, state):
+            return
     if is_own and state.startswith("os_od_"):
         if await handle_od_text(update, context, text, state):
             return

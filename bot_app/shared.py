@@ -431,6 +431,12 @@ class HealthHandler(BaseHTTPRequestHandler):
         if route == "/partner/external-sessions":
             self._partner_external_sessions()
             return
+        if route == "/partner/smm-services":
+            self._partner_smm_services()
+            return
+        if route in ("/partner/topups", "/partner/topup-ack", "/partner/topup-refunds"):
+            self._partner_topups(route)
+            return
         if route not in {"/", "/health", "/healthz"}:
             self.send_response(404)
             self.end_headers()
@@ -522,6 +528,133 @@ class HealthHandler(BaseHTTPRequestHandler):
             ]})
         except Exception:
             logger.exception("❌ فشل partner_external_sessions")
+            reply(500, {"error": "server_error"})
+
+    def _partner_smm_services(self):
+        """GET /partner/smm-services مع ترويسة X-Partner-Key.
+
+        يعيد قائمة خدمات الرشق من مواقع الرشق كما يراها العضو في هذا البوت
+        (المنصات ثم الفئات ثم الخدمات المفعّلة فقط). يستخدمه بوت الإيميلات
+        لعرض قسم «رشق لكل شيء». يتطلب متغير البيئة SMM_PARTNER_API_KEY
+        (مفتاح الربط المضبوط من لوحة المالك)، وبدونه تُرفض كل الطلبات.
+        لا يعيد أي بيانات عن المستخدمين أو الأرصدة أو الجلسات.
+        """
+        import hmac as _hmac
+        import json as _json
+
+        def reply(code, payload):
+            body = _json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        from .emailbot_topup import get_link_key
+        expected = get_link_key()
+        provided = (self.headers.get("X-Partner-Key") or "").strip()
+        if not expected or not _hmac.compare_digest(expected, provided):
+            reply(403, {"error": "forbidden"})
+            return
+        try:
+            from .services import (
+                CATEGORY_MAP, PLATFORM_LABEL_MAP, SERVICE_PLATFORMS,
+                SERVICES_MENU_CATEGORIES, smm_price_rates,
+            )
+            with db_conn() as c:
+                rows = c.execute(
+                    "SELECT id, category, platform, name_ar, min_qty, max_qty, "
+                    "price_per_point FROM services "
+                    "WHERE active=1 AND COALESCE(service_type,'smm') <> 'mandatory_sub' "
+                    "ORDER BY id ASC"
+                ).fetchall()
+                rows = [dict(r) for r in rows]
+            platform_order = [v.replace("services_menu_", "") for _, v in SERVICE_PLATFORMS]
+            by_platform = {}
+            for r in rows:
+                plat = r.get("platform") or "tg"
+                cat = r.get("category") or "other"
+                try:
+                    _stars, jewels = smm_price_rates(r.get("price_per_point") or 0)
+                except Exception:
+                    jewels = 0
+                by_platform.setdefault(plat, {}).setdefault(cat, []).append({
+                    "id": int(r["id"]),
+                    "name": str(r.get("name_ar") or ""),
+                    "min": int(r.get("min_qty") or 0),
+                    "max": int(r.get("max_qty") or 0),
+                    "price_per_1000_points": float(r.get("price_per_point") or 0),
+                    "price_per_1000_jewels": jewels,
+                })
+            platforms = []
+            for plat in platform_order + [p for p in by_platform if p not in platform_order]:
+                cats = by_platform.get(plat)
+                if not cats:
+                    continue
+                cat_order = [k for k in SERVICES_MENU_CATEGORIES if k in cats] + \
+                            [k for k in cats if k not in SERVICES_MENU_CATEGORIES]
+                platforms.append({
+                    "key": plat,
+                    "label": PLATFORM_LABEL_MAP.get(plat, plat),
+                    "categories": [
+                        {"key": k, "label": CATEGORY_MAP.get(k, k), "services": cats[k]}
+                        for k in cat_order
+                    ],
+                })
+            reply(200, {"platforms": platforms})
+        except Exception:
+            logger.exception("❌ فشل partner_smm_services")
+            reply(500, {"error": "server_error"})
+
+    def _partner_topups(self, route):
+        """GET /partner/topups?uid=  و  GET /partner/topup-ack?uid=&ids=1,2
+
+        شحن رصيد بوت الإيميلات بالنجوم. يتطلب متغير البيئة TOPUP_PARTNER_API_KEY
+        (مفتاح مستقل). القراءة لا تغيّر شيئاً، والتأكيد وحده يعلّم الدفعات مستلمة.
+        """
+        import hmac as _hmac
+        import json as _json
+        from urllib.parse import urlsplit, parse_qs
+
+        def reply(code, payload):
+            body = _json.dumps(payload).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        from .emailbot_topup import get_link_key
+        expected = get_link_key()
+        provided = (self.headers.get("X-Partner-Key") or "").strip()
+        if not expected or not _hmac.compare_digest(expected, provided):
+            reply(403, {"error": "forbidden"})
+            return
+        query = parse_qs(urlsplit(self.path).query)
+        try:
+            from .emailbot_topup import (
+                eb_topup_list, eb_topup_ack, eb_topup_pending_refunds, eb_topup_ack_refunds)
+            ids = [x for x in (query.get("ids") or [""])[0].split(",") if x.strip()]
+            kind = (query.get("kind") or [""])[0]
+            if route == "/partner/topup-refunds":
+                reply(200, {"refunds": eb_topup_pending_refunds()})
+                return
+            if route == "/partner/topup-ack" and kind == "refund":
+                reply(200, {"acked": eb_topup_ack_refunds(ids)})
+                return
+            try:
+                uid = int((query.get("uid") or [""])[0])
+            except ValueError:
+                reply(400, {"error": "bad_uid"})
+                return
+            if route == "/partner/topups":
+                reply(200, {"topups": eb_topup_list(uid)})
+            else:
+                reply(200, {"acked": eb_topup_ack(uid, ids)})
+        except Exception:
+            logger.exception("❌ فشل partner_topups")
             reply(500, {"error": "server_error"})
 
     def do_HEAD(self):

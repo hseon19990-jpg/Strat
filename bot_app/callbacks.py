@@ -342,6 +342,11 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if await handle_payment_audit_callback(update, context, q, data, user, is_own):
             return
 
+    if data.startswith("ebx:") and is_own:
+        from .emailbot_topup import handle_ebx_callback
+        if await handle_ebx_callback(update, context, q, data, user, is_own):
+            return
+
     if data.startswith("od:") and is_own:
         if await handle_od_callback(update, context, q, data, user, is_own):
             return

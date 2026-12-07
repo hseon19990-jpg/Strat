@@ -4,6 +4,7 @@ This section is loaded with the shared compatibility namespace so existing
 handlers can continue to call each other while the code stays separated by
 domain.
 """
+from .emailbot_topup import ebtopup_pre_checkout, ebtopup_successful_payment
 from .referrals import run_referral_tasks_job
 from .users import award_weekly_top_referrers_job
 from .reaction_operations import run_reaction_ops_job
@@ -108,7 +109,9 @@ from .raksh_system import (
 async def pre_checkout_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """يوجّه استعلام الدفع إلى معالجه حسب نوع الفاتورة."""
     payload = update.pre_checkout_query.invoice_payload or ""
-    if payload.startswith("raksh_stars:"):
+    if payload.startswith("ebtopup_stars:"):
+        await ebtopup_pre_checkout(update, context)
+    elif payload.startswith("raksh_stars:"):
         await raksh_pre_checkout(update, context)
     elif payload.startswith("tgnum_stars:"):
         await tgnum_pre_checkout(update, context)
@@ -123,7 +126,9 @@ async def successful_payment_router(update: Update, context: ContextTypes.DEFAUL
     payment = update.message.successful_payment
     payload = payment.invoice_payload or ""
     try:
-        if payload.startswith("raksh_stars:"):
+        if payload.startswith("ebtopup_stars:"):
+            await ebtopup_successful_payment(update, context)
+        elif payload.startswith("raksh_stars:"):
             await raksh_successful_payment(update, context)
         elif payload.startswith("tgnum_stars:"):
             await tgnum_successful_payment(update, context)

@@ -1197,6 +1197,7 @@ def _owner_settings_groups_markup():
     ]
     rows = [buttons[index:index + 2] for index in range(0, len(buttons), 2)]
     rows.insert(0, [InlineKeyboardButton("📊 زر التفاصيل", callback_data="od:menu")])
+    rows.insert(1, [InlineKeyboardButton("⭐ استرجاع النجوم", callback_data="ebx:menu")])
     rows.append([InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="main_menu")])
     return InlineKeyboardMarkup(rows)
 

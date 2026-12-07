@@ -887,6 +887,12 @@ async def _cmd_start_impl(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handle /start without silently dropping it on a preflight error."""
     try:
+        from .emailbot_topup import maybe_handle_ebtopup_start
+        if await maybe_handle_ebtopup_start(update, context):
+            return
+    except Exception:
+        logger.exception("❌ فشل معالجة رابط شحن بوت الإيميلات")
+    try:
         await _cmd_start_impl(update, context)
     except Exception:
         user = update.effective_user
