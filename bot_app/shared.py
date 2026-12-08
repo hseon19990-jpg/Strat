@@ -434,7 +434,8 @@ class HealthHandler(BaseHTTPRequestHandler):
         if route == "/partner/smm-services":
             self._partner_smm_services()
             return
-        if route in ("/partner/topups", "/partner/topup-ack", "/partner/topup-refunds"):
+        if route in ("/partner/topups", "/partner/topup-ack", "/partner/topup-refunds",
+                     "/partner/smm-quote", "/partner/smm-order"):
             self._partner_topups(route)
             return
         if route not in {"/", "/health", "/healthz"}:
@@ -638,6 +639,21 @@ class HealthHandler(BaseHTTPRequestHandler):
                 eb_topup_list, eb_topup_ack, eb_topup_pending_refunds, eb_topup_ack_refunds)
             ids = [x for x in (query.get("ids") or [""])[0].split(",") if x.strip()]
             kind = (query.get("kind") or [""])[0]
+            if route in ("/partner/smm-quote", "/partner/smm-order"):
+                from .emailbot_topup import eb_smm_quote, eb_smm_order
+
+                def _num(name):
+                    try:
+                        return int((query.get(name) or [""])[0])
+                    except ValueError:
+                        return 0
+                if route == "/partner/smm-quote":
+                    reply(200, eb_smm_quote(_num("svc"), _num("qty")))
+                else:
+                    reply(200, eb_smm_order(
+                        (query.get("ref") or [""])[0], _num("svc"), _num("qty"),
+                        (query.get("link") or [""])[0], _num("stars"), _num("uid")))
+                return
             if route == "/partner/topup-refunds":
                 reply(200, {"refunds": eb_topup_pending_refunds()})
                 return

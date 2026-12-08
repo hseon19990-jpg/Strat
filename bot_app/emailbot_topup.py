@@ -58,6 +58,20 @@ def ensure_eb_topup_table():
         c.execute("ALTER TABLE emailbot_topups ADD COLUMN IF NOT EXISTS refund_acked BOOLEAN NOT NULL DEFAULT FALSE")
         c.execute("CREATE INDEX IF NOT EXISTS emailbot_topups_user_idx "
                   "ON emailbot_topups (user_id, claimed)")
+    with db_conn() as c:
+        c.execute("""
+        CREATE TABLE IF NOT EXISTS emailbot_smm_orders (
+            ref         TEXT PRIMARY KEY,
+            user_id     BIGINT,
+            service_id  INTEGER,
+            quantity    INTEGER,
+            stars       INTEGER,
+            link        TEXT,
+            status      TEXT NOT NULL DEFAULT 'processing',
+            panel_order TEXT,
+            error       TEXT,
+            created_at  TIMESTAMP NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC')
+        )""")
     _EB_TABLE_READY = True
 
 
@@ -108,6 +122,77 @@ def eb_topup_ack_refunds(ids: list) -> int:
         c.execute("UPDATE emailbot_topups SET refund_acked=TRUE "
                   "WHERE refunded=TRUE AND id = ANY(%s)", (clean,))
     return len(clean)
+
+
+# ==================== طلبات «رشق لكل شيء» القادمة من بوت الإيميلات ====================
+def _eb_service_row(service_id: int):
+    with db_conn() as c:
+        return c.execute(
+            "SELECT id, name_ar, min_qty, max_qty, price_per_point, api_service_id, panel "
+            "FROM services WHERE id=%s AND active=1 "
+            "AND COALESCE(service_type,'smm') <> 'mandatory_sub' AND api_service_id IS NOT NULL",
+            (int(service_id),)).fetchone()
+
+
+def _eb_stars_cost(quantity: int, price_per_point) -> int:
+    from .services import smm_service_cost_points, smm_stars_cost
+    return int(smm_stars_cost(smm_service_cost_points(quantity, price_per_point)))
+
+
+def eb_smm_quote(service_id: int, quantity: int) -> dict:
+    """سعر الخدمة بالنجوم بنفس حساب البوت (التقريب لأعلى)."""
+    row = _eb_service_row(service_id)
+    if not row:
+        return {"ok": False, "error": "not_found"}
+    mn, mx = int(row["min_qty"] or 0), int(row["max_qty"] or 0)
+    if not (mn <= int(quantity) <= mx):
+        return {"ok": False, "error": "min_max", "min": mn, "max": mx}
+    stars = _eb_stars_cost(int(quantity), row["price_per_point"])
+    if stars <= 0:
+        return {"ok": False, "error": "no_price"}
+    return {"ok": True, "stars": stars, "min": mn, "max": mx, "name": str(row["name_ar"] or "")}
+
+
+def eb_smm_order(ref: str, service_id: int, quantity: int, link: str, stars: int, uid: int) -> dict:
+    """ينفّذ طلباً على موقع الرشق. المرجع ref يجعل التكرار آمناً (لا يُنفَّذ الطلب مرتين)."""
+    ensure_eb_topup_table()
+    ref = str(ref or "").strip()[:80]
+    link = str(link or "").strip()[:500]
+    if not ref or not link:
+        return {"ok": False, "status": "failed", "error": "bad_request"}
+    with db_conn() as c:
+        old = c.execute("SELECT status, panel_order, error FROM emailbot_smm_orders WHERE ref=%s",
+                        (ref,)).fetchone()
+    if old:
+        return {"ok": old["status"] == "ok", "status": old["status"],
+                "order": old["panel_order"], "error": old["error"]}
+    quote = eb_smm_quote(service_id, quantity)
+    if not quote.get("ok"):
+        return {"ok": False, "status": "failed", "error": quote.get("error", "quote")}
+    if int(quote["stars"]) != int(stars):
+        return {"ok": False, "status": "failed", "error": "price_changed", "stars": quote["stars"]}
+    row = _eb_service_row(service_id)
+    with db_conn() as c:
+        c.execute(
+            "INSERT INTO emailbot_smm_orders (ref,user_id,service_id,quantity,stars,link) "
+            "VALUES (%s,%s,%s,%s,%s,%s) ON CONFLICT (ref) DO NOTHING",
+            (ref, int(uid), int(service_id), int(quantity), int(stars), link))
+    try:
+        from .security import smm_create_order
+        resp = smm_create_order(int(row["api_service_id"]), link, int(quantity), int(row["panel"] or 1))
+    except Exception as exc:
+        resp = {"error": f"{type(exc).__name__}: {exc}"}
+    order_id = resp.get("order") if isinstance(resp, dict) else None
+    with db_conn() as c:
+        if order_id:
+            c.execute("UPDATE emailbot_smm_orders SET status='ok', panel_order=%s WHERE ref=%s",
+                      (str(order_id), ref))
+        else:
+            err = str((resp or {}).get("error") or resp)[:200]
+            c.execute("UPDATE emailbot_smm_orders SET status='failed', error=%s WHERE ref=%s", (err, ref))
+    if order_id:
+        return {"ok": True, "status": "ok", "order": str(order_id)}
+    return {"ok": False, "status": "failed", "error": "panel_error"}
 
 
 async def maybe_handle_ebtopup_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
