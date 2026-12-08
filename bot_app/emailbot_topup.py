@@ -220,14 +220,29 @@ def _ebx_label(row: dict) -> str:
 async def handle_ebx_callback(update, context, q, data, user, is_own) -> bool:
     if not data.startswith("ebx:") or not is_own:
         return False
+    try:
+        return await _ebx_callback_impl(update, context, q, data)
+    except Exception as exc:
+        # أي خطأ يظهر للمالك بدل أن يضيع بصمت.
+        logger.exception("❌ خطأ في زر استرجاع النجوم")
+        try:
+            await q.edit_message_text(
+                f"⚠️ حدث خطأ: {_html.escape(type(exc).__name__ + ': ' + str(exc)[:300])}",
+                reply_markup=_ebx_menu_kb())
+        except Exception:
+            pass
+        return True
+
+
+async def _ebx_callback_impl(update, context, q, data) -> bool:
     parts = data.split(":")
     action = parts[1] if len(parts) > 1 else ""
-    ensure_eb_topup_table()
-    try:
-        from .owner_details import od_ensure_tables
-        od_ensure_tables()
-    except Exception:
-        logger.exception("تعذر تجهيز جدول سجل النجوم")
+    if action in ("search", "p", "back", "do", "yes"):
+        try:
+            from .owner_details import od_ensure_tables
+            od_ensure_tables()
+        except Exception:
+            logger.exception("تعذر تجهيز جدول سجل النجوم")
     context.user_data["state"] = "main_menu"
 
     if action == "menu":
@@ -331,6 +346,20 @@ async def _ebx_show_results(sender, context):
 
 
 async def handle_ebx_text(update, context, text: str, state: str) -> bool:
+    try:
+        return await _ebx_text_impl(update, context, text, state)
+    except Exception as exc:
+        logger.exception("❌ خطأ في إدخال استرجاع النجوم")
+        context.user_data["state"] = "main_menu"
+        try:
+            await update.message.reply_text(
+                f"⚠️ حدث خطأ: {type(exc).__name__}: {str(exc)[:300]}", reply_markup=_ebx_menu_kb())
+        except Exception:
+            pass
+        return True
+
+
+async def _ebx_text_impl(update, context, text: str, state: str) -> bool:
     if state == "os_ebx_search":
         context.user_data["state"] = "main_menu"
         try:
