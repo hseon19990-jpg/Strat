@@ -250,6 +250,7 @@ OWNER_SETTINGS_EXTRA_DEFAULTS = [
     ("✏️ تغيير اسم خدمات تلي مميزة", "os:edit_raksh_label", 1),
     ("📦 الخدمات الجديدة", "os:new_services", 1),
     ("📣 النشر التلقائي بالقناة", "feed:menu", 2),
+    ("🔗 رمز ربط بوت خارجي (Nshr)", "os:edit_external_bot_key", 1),
     ("🤖 الذكاء الاصطناعي للأعضاء", "aih:panel", 1),
     ("🤖 البوتات المستنسخة", "clone:panel", 1),
 ]

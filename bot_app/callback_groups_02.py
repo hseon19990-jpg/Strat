@@ -2587,6 +2587,19 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
             )
             return
 
+        if data == "os:edit_external_bot_key" and is_own:
+            context.user_data["state"] = "os_await_external_bot_key"
+            from .users import get_setting as _get_setting_ebk
+            _cur_ebk = (_get_setting_ebk("external_bot_api_key") or "").strip()
+            _cur_ebk_label = f"مضبوط (آخره …{_cur_ebk[-4:]})" if _cur_ebk else "غير مضبوط ❌"
+            await q.edit_message_text(
+                f"🔗 رمز ربط بوت خارجي (مثل Nshr) الحالي: {_cur_ebk_label}\n\n"
+                "أرسل أي نص/رمز سري تختاره (أرقام وحروف)، وضع نفس الرمز حرفياً داخل "
+                "البوت الآخر في «رمز ربط بوت Strat» حتى يتمكن من سحب الحسابات الجاهزة.\n\n"
+                "أرسل «حذف» لإلغاء الربط."
+            )
+            return
+
         if data == "os:edit_new_users_group" and is_own:
             context.user_data["state"] = "os_await_new_users_group"
             _cur_group = str(get_setting("new_users_group") or "").strip() or "غير مضبوط"

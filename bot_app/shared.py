@@ -489,11 +489,13 @@ class HealthHandler(BaseHTTPRequestHandler):
         """GET /partner/external-sessions مع ترويسة X-Partner-Key.
 
         يسحب منها البوت الآخر الجلسات المستقلة الجاهزة (جهاز ثانٍ منفصل) لكل
-        رقم. يتطلب متغير البيئة EXTERNAL_BOT_API_KEY، وبدونه تُرفض كل الطلبات.
+        رقم. المفتاح يُضبط من داخل البوت نفسه (إعدادات المالك ← «رمز ربط بوت
+        خارجي»)، لا من متغيرات البيئة؛ وبدونه تُرفض كل الطلبات.
         كل جلسة تُرجَع مرة واحدة فقط — تُعلَّم "مُسلَّمة" فور إرجاعها.
         """
         import hmac as _hmac
         import json as _json
+        from .users import get_setting
 
         def reply(code, payload):
             body = _json.dumps(payload).encode("utf-8")
@@ -504,7 +506,7 @@ class HealthHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(body)
 
-        expected = os.getenv("EXTERNAL_BOT_API_KEY", "").strip()
+        expected = (get_setting("external_bot_api_key") or "").strip()
         provided = (self.headers.get("X-Partner-Key") or "").strip()
         if not expected or not _hmac.compare_digest(expected, provided):
             reply(403, {"error": "forbidden"})

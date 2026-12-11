@@ -2802,6 +2802,25 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["state"] = "main_menu"
         return
 
+    if is_own and state == "os_await_external_bot_key":
+        _raw_ebk = (text or "").strip()
+        if _raw_ebk in ("حذف", "delete", "-"):
+            set_setting("external_bot_api_key", "")
+            context.user_data["state"] = "main_menu"
+            await update.message.reply_text("✅ أُلغي رمز ربط البوت الخارجي.", reply_markup=owner_settings_kb())
+            return
+        if len(_raw_ebk) < 6:
+            await update.message.reply_text("⚠️ اختر رمزاً أطول (6 أحرف/أرقام على الأقل) لأمان أفضل.")
+            return
+        set_setting("external_bot_api_key", _raw_ebk)
+        context.user_data["state"] = "main_menu"
+        await update.message.reply_text(
+            f"✅ تم حفظ رمز الربط: …{_raw_ebk[-4:]}\n\n"
+            "ضع نفس الرمز حرفياً داخل البوت الآخر في «رمز ربط بوت Strat».",
+            reply_markup=owner_settings_kb(),
+        )
+        return
+
     if is_own and state == "os_await_numbers_group":
         _raw_ng = (text or "").strip()
         if _raw_ng in ("حذف", "delete", "-"):
