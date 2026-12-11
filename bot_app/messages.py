@@ -6884,8 +6884,29 @@ async def _import_one_session_bytes(
 
     with db_conn() as _dc:
         exists = _dc.execute(
-            "SELECT id FROM number_stock WHERE phone_number=%s", (phone,)
+            "SELECT id, sessions_reset, assigned_to FROM number_stock WHERE phone_number=%s",
+            (phone,),
         ).fetchone()
+        # ── حماية من التكرار داخل نفس الدفعة أو عبر دفعات سابقة ──────────
+        # إذا كان هذا الرقم مستورَداً ومُداراً مسبقاً بنجاح (sessions_reset)
+        # أو مؤجَّراً حالياً لزبون، فإعادة استيراده الآن تعني فتح اتصال
+        # بـ auth_key جديد على نفس الحساب بينما لا تزال مهمة الطرد المؤجّلة
+        # (_retry_zip_kick) أو جلسة الزبون تتصل بالـ auth_key القديم في
+        # الخلفية — وهذا بالضبط ما يجعل تيليجرام يعتبر الحساب "مستخدَماً من
+        # موقعين مختلفين" ويطرد إحدى الجلستين أو كلتيهما. لذلك نتجاوز الرقم
+        # بدل الكتابة فوقه وإعادة تدويره.
+        if exists and (exists["sessions_reset"] or exists["assigned_to"] is not None):
+            return {
+                "ok": False,
+                "phone": phone,
+                "msg": (
+                    "⚠️ مكرر: هذا الرقم مستورَد ومُدار مسبقاً"
+                    + (" ومؤجَّر حالياً لزبون" if exists["assigned_to"] is not None else "")
+                    + " — تم تجاوزه لتفادي تعارض الجلسات (دخول من مكانين)."
+                ),
+                "session": None,
+                "stock_id": exists["id"],
+            }
         if exists:
             if imported_twofa:
                 _dc.execute(

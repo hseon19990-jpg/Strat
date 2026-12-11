@@ -530,6 +530,79 @@ async def _rotate_via_qr(phone: str, old_session_str: str, old_client=None) -> t
                 pass
 
 
+# تصدير جلسة إضافية مستقلة (auth_key مختلف) لحساب تملكه ستارت، بدون
+# إلغاء جلسة ستارت القديمة ولا تغيير كلمة التحقق — لتُستخدم في بوت آخر
+# (بوت النشر) كحساب منفصل كلياً عن جلسة ستارت لنفس الرقم.
+# ────────────────────────────────────────────────────────────
+async def export_extra_session(phone: str, old_session_str: str) -> tuple[bool, str]:
+    """
+    1. جلسة جديدة فارغة تطلب QR token عبر ExportLoginTokenRequest.
+    2. جلسة ستارت الحالية (القديمة) تقبله عبر AcceptLoginTokenRequest.
+    3. الجلسة الجديدة تصبح مفعّلة بـ auth_key مختلف تماماً.
+    4. لا نلمس جلسة ستارت القديمة إطلاقاً (لا log_out ولا ResetAuthorizations)
+       حتى لا تُطرد ولا تتأثر بشيء.
+    يُعيد (True, new_session_string) أو (False, رسالة الخطأ).
+    """
+    old_client = None
+    new_client = None
+    try:
+        old_client = TelegramClient(StringSession(old_session_str), int(TELEGRAM_API_ID), TELEGRAM_API_HASH)
+        await asyncio.wait_for(old_client.connect(), timeout=20)
+        if not await asyncio.wait_for(old_client.is_user_authorized(), timeout=10):
+            return False, "جلسة ستارت لهذا الرقم منتهية الصلاحية"
+
+        new_client = TelegramClient(StringSession(), int(TELEGRAM_API_ID), TELEGRAM_API_HASH)
+        await asyncio.wait_for(new_client.connect(), timeout=20)
+
+        qr = await asyncio.wait_for(
+            new_client(ExportLoginTokenRequest(
+                api_id=int(TELEGRAM_API_ID),
+                api_hash=TELEGRAM_API_HASH,
+                except_ids=[]
+            )),
+            timeout=15
+        )
+        logger.info(f"export-extra-session: ✅ طُلب QR token للرقم {phone}")
+
+        await asyncio.wait_for(
+            old_client(AcceptLoginTokenRequest(token=qr.token)),
+            timeout=15
+        )
+        logger.info(f"export-extra-session: ✅ قُبِل QR token للرقم {phone}")
+
+        authorized = False
+        for _ in range(10):
+            await asyncio.sleep(2)
+            try:
+                if await asyncio.wait_for(new_client.is_user_authorized(), timeout=5):
+                    authorized = True
+                    break
+            except Exception:
+                pass
+
+        if not authorized:
+            return False, "الجلسة الجديدة لم تتفعّل بعد قبول QR"
+
+        new_session_str = new_client.session.save()
+        logger.info(f"export-extra-session: ✅ جلسة إضافية بـ auth_key مختلف للرقم {phone}")
+        return True, new_session_str
+
+    except Exception as e:
+        logger.error(f"export-extra-session: خطأ على الرقم {phone}: {e}")
+        return False, str(e)[:160]
+    finally:
+        if new_client:
+            try:
+                await new_client.disconnect()
+            except Exception:
+                pass
+        if old_client:
+            try:
+                await old_client.disconnect()
+            except Exception:
+                pass
+
+
 # تدوير الجلسة: ينشئ جلسة جديدة عبر OTP يستقبله البوت تلقائياً من 777000
 # ────────────────────────────────────────────────────────────
 async def _rotate_one_session(phone: str, old_session_str: str) -> tuple[bool, str]:

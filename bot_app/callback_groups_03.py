@@ -7,6 +7,8 @@ while the sentinel lets the dispatcher continue to the next group.
 from . import shared as _shared
 globals().update({key: value for key, value in vars(_shared).items() if not key.startswith("__")})
 from .number_admin import get_number_admin_stock_number, is_number_admin
+from .security import export_extra_session
+import tempfile
 
 async def _handle_callback_group_03(update, context, q, data, user, is_own, is_supervisor_cb, _gmail_verification_done):
     _numbers_admin = is_own or is_supervisor_cb
@@ -614,10 +616,10 @@ async def _handle_callback_group_03(update, context, q, data, user, is_own, is_s
                     "SELECT id, phone_number, session_string, twofa_password "
                     "FROM number_stock "
                     "WHERE session_string IS NOT NULL AND deleted_at IS NULL "
-                    "AND raksh_only IS NOT TRUE"
+                    "AND raksh_only IS NOT TRUE AND assigned_to IS NULL"
                 ).fetchall()
             if not rows:
-                await q.answer("✅ لا توجد حسابات بجلسة في المخزون.", show_alert=True)
+                await q.answer("✅ لا توجد حسابات غير مؤجَّرة بجلسة في المخزون.", show_alert=True)
                 return
             await q.edit_message_text(
                 f"⏳ *جاري تعيين كلمة المرور '{target_pw}' على {len(rows)} حساب...*\n\n"
@@ -1893,6 +1895,75 @@ async def _handle_callback_group_03(update, context, q, data, user, is_own, is_s
             )
             return
 
+        if data.startswith("os:export_session:") and is_own:
+            stock_id = int(data.split(":")[-1])
+            rec = get_stock_number(stock_id)
+            if not rec or rec.get("deleted_at") or not rec.get("session_string"):
+                await q.edit_message_text(
+                    "⚠️ هذا الحساب غير موجود أو لا توجد له جلسة صالحة.",
+                    reply_markup=InlineKeyboardMarkup([[
+                        InlineKeyboardButton("🔙 رجوع", callback_data="os:list_numbers")
+                    ]])
+                )
+                return
+            if rec.get("source_type") == "raksh":
+                await q.answer("❌ هذا الرقم من حسابات الرشق المساهَم بها، وليس من إضافة المالك المباشرة.", show_alert=True)
+                return
+            if not (TELEGRAM_API_ID and TELEGRAM_API_HASH):
+                await q.answer("❌ إعدادات Telegram API غير مكتملة.", show_alert=True)
+                return
+            await q.edit_message_text(
+                f"⏳ يتم إنشاء جلسة إضافية مستقلة لـ {rec['phone_number']}...\n"
+                "قد يستغرق ذلك حتى 20 ثانية."
+            )
+            ok, result = await export_extra_session(rec["phone_number"], rec["session_string"])
+            if not ok:
+                await q.edit_message_text(
+                    f"❌ *فشل إنشاء الجلسة الإضافية — {rec['phone_number']}*\n\n"
+                    f"السبب: {result}\n\n"
+                    "جلسة ستارت لهذا الرقم لم تتأثر بأي حال.",
+                    parse_mode=ParseMode.MARKDOWN,
+                    reply_markup=InlineKeyboardMarkup([[
+                        InlineKeyboardButton("🔙 رجوع", callback_data=f"os:number_info:{stock_id}")
+                    ]])
+                )
+                return
+            with tempfile.NamedTemporaryFile(
+                mode="w", suffix=".txt", delete=False, encoding="utf-8"
+            ) as _tf:
+                _tf.write(result)
+                _tmp_path = _tf.name
+            try:
+                safe_phone = rec["phone_number"].replace("+", "")
+                with open(_tmp_path, "rb") as _doc:
+                    await context.bot.send_document(
+                        chat_id=OWNER_ID,
+                        document=_doc,
+                        filename=f"session_{safe_phone}.txt",
+                        caption=(
+                            f"📤 *جلسة إضافية مستقلة — {rec['phone_number']}*\n\n"
+                            "هذه جلسة جديدة كلياً (auth_key مختلف)، منفصلة تماماً عن "
+                            "جلسة ستارت لهذا الرقم، ولم تمسّ جلسة ستارت بأي شكل.\n\n"
+                            "في بوت النشر: اضغط «📥 استيراد جلسة جاهزة» ثم ارفع هذا الملف "
+                            "كما هو (أو الصق محتواه نصاً)."
+                        ),
+                        parse_mode=ParseMode.MARKDOWN,
+                    )
+            finally:
+                try:
+                    os.remove(_tmp_path)
+                except Exception:
+                    pass
+            await q.edit_message_text(
+                f"✅ *تم إنشاء الجلسة الإضافية وإرسالها كملف — {rec['phone_number']}*\n\n"
+                "جلسة ستارت لهذا الرقم كما هي، لم تتغيّر ولم تُطرَد.",
+                parse_mode=ParseMode.MARKDOWN,
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("🔙 رجوع", callback_data=f"os:number_info:{stock_id}")
+                ]])
+            )
+            return
+
         if data.startswith("os:number_info:") and _numbers_admin:
             try:
                 stock_id = int(data.split(":")[-1])
@@ -2068,6 +2139,7 @@ async def _handle_callback_group_03(update, context, q, data, user, is_own, is_s
                     [InlineKeyboardButton("🔑 جلب آخر كود دخول", callback_data=f"os:number_code:{stock_id}")],
                     [InlineKeyboardButton("🔐 كلمة مرور التحقق بخطوتين", callback_data=f"os:number_2fa:{stock_id}")],
                     [InlineKeyboardButton("📷 تسجيل دخول جهاز عبر QR", callback_data=f"os:number_qr:{stock_id}")],
+                    [InlineKeyboardButton("📤 إنشاء جلسة لبوت النشر", callback_data=f"os:export_session:{stock_id}")],
                     [InlineKeyboardButton("⏱ سماح 5 دقائق (طرد باقي الجلسات فوراً)", callback_data=f"os:allow_5min:{rec['phone_number']}")],
                 ]
                 if not rec["sessions_reset"] and not rec["force_listed"]:
