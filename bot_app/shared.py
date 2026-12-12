@@ -511,24 +511,36 @@ class HealthHandler(BaseHTTPRequestHandler):
         if not expected or not _hmac.compare_digest(expected, provided):
             reply(403, {"error": "forbidden"})
             return
+        from urllib.parse import urlsplit, parse_qs
+        from .external_bot_link import external_bot_link_counts, ack_external_sessions
+        query = parse_qs(urlsplit(self.path).query)
+        # v=2: لا تُعلَّم الجلسة «مُسلَّمة» إلا بعد أن يؤكد البوت الآخر حفظها.
+        two_step = query.get("v") == ["2"]
         try:
+            if two_step:
+                ack_external_sessions(
+                    (query.get("ack") or [""])[0], (query.get("bad") or [""])[0]
+                )
             with db_conn() as c:
                 rows = c.execute(
                     "SELECT id, phone_number, session_string FROM external_bot_sessions "
                     "WHERE status='ready' AND delivered=0 ORDER BY ready_at ASC LIMIT 20"
                 ).fetchall()
                 rows = [dict(r) for r in rows]
-                if rows:
+                if rows and not two_step:
                     ids = tuple(r["id"] for r in rows)
                     c.execute(
                         "UPDATE external_bot_sessions SET delivered=1, delivered_at=NOW() "
                         "WHERE id = ANY(%s)",
                         (list(ids),),
                     )
-            reply(200, {"sessions": [
+            payload = {"sessions": [
                 {"phone_number": r["phone_number"], "session_string": r["session_string"]}
                 for r in rows
-            ]})
+            ]}
+            if two_step:
+                payload["counts"] = external_bot_link_counts()
+            reply(200, payload)
         except Exception:
             logger.exception("❌ فشل partner_external_sessions")
             reply(500, {"error": "server_error"})

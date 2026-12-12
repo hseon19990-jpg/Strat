@@ -690,6 +690,22 @@ def init_db():
           ON number_admins (stock_id)
           """)
 
+          # طابور الجلسات المستقلة للبوت الخارجي (ربط Nshr).
+          c.execute("""
+          CREATE TABLE IF NOT EXISTS external_bot_sessions (
+              id              BIGSERIAL PRIMARY KEY,
+              phone_number    TEXT NOT NULL UNIQUE,
+              source_stock_id BIGINT,
+              session_string  TEXT,
+              status          TEXT NOT NULL DEFAULT 'pending',
+              attempts        INTEGER NOT NULL DEFAULT 0,
+              fail_reason     TEXT,
+              delivered       INTEGER NOT NULL DEFAULT 0,
+              created_at      TIMESTAMPTZ DEFAULT NOW(),
+              ready_at        TIMESTAMPTZ,
+              delivered_at    TIMESTAMPTZ
+          )""")
+
           # جداول لوحة «رشق تفاعل لكل المنشورات».
           # كانت هذه الجداول موجودة فقط في مخطط واجهة الويب، لذلك كان
           # تشغيل البوت وحده على Railway يفشل عند أول دورة للـ scheduler

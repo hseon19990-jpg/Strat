@@ -449,6 +449,20 @@ async def _handle_callback_group_04(update, context, q, data, user, is_own, is_s
             )
             return
 
+        if data == "os:edit_external_bot_key" and q.from_user.id == OWNER_ID:
+            from .external_bot_link import external_bot_link_status_text
+            context.user_data["state"] = "os_await_external_bot_key"
+            await q.edit_message_text(
+                "🔗 رمز ربط البوت الخارجي (Nshr)\n\n"
+                f"{external_bot_link_status_text()}\n\n"
+                "أرسل الآن رمزاً سرياً (6 خانات على الأقل)، ثم ضع نفس الرمز في البوت الآخر.\n"
+                "لإلغاء الربط أرسل: حذف",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("🔙 رجوع", callback_data="owner_settings"),
+                ]]),
+            )
+            return
+
         if data == "os:edit_buyback_price" and is_own:
             context.user_data["state"] = "os_await_buyback_price"
             await q.edit_message_text(

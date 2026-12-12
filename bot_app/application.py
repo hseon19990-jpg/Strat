@@ -8,6 +8,7 @@ from .referrals import run_referral_tasks_job
 from .users import award_weekly_top_referrers_job
 from .reaction_operations import run_reaction_ops_job
 from .funding_boost import run_funding_boost_job
+from .external_bot_link import run_external_bot_link_job, EXTERNAL_LINK_INTERVAL_SECONDS
 from .raksh_system.common import cleanup_expired_raksh_channel_memberships
 from .storage_cleanup import cleanup_transient_storage_job
 from types import SimpleNamespace
@@ -598,6 +599,7 @@ def main():
         app.job_queue.run_repeating(_account_fixup_job, interval=30, first=15)
         logger.info("🔧 تم تفعيل حلقة الإصلاح التلقائي للحسابات (كل 30 ثانية)")
         app.job_queue.run_repeating(session_health_daily_job, interval=3600, first=150)
+        app.job_queue.run_repeating(run_external_bot_link_job, interval=EXTERNAL_LINK_INTERVAL_SECONDS, first=40)
         logger.info("🔎 تم تفعيل إعادة محاولة الجلسات المنتهية كل 24 ساعة (تُحذف بعد 7 محاولات)")
 
     logger.info("🤖 Bot started!")

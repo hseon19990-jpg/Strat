@@ -2813,6 +2813,8 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text("⚠️ اختر رمزاً أطول (6 أحرف/أرقام على الأقل) لأمان أفضل.")
             return
         set_setting("external_bot_api_key", _raw_ebk)
+        from .external_bot_link import retry_failed_external_sessions
+        retry_failed_external_sessions()
         context.user_data["state"] = "main_menu"
         await update.message.reply_text(
             f"✅ تم حفظ رمز الربط: …{_raw_ebk[-4:]}\n\n"
