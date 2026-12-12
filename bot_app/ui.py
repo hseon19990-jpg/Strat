@@ -8,8 +8,6 @@ domain.
 from . import shared as _shared
 globals().update({key: value for key, value in vars(_shared).items() if not key.startswith("__")})
 from .qr_decoder import decode_login_qr_value
-from .ai_help import aih_button_row
-from .clone_bot import clone_button_row
 
 def generate_math():
     a, b = random.randint(1, 9), random.randint(1, 9)
@@ -269,7 +267,7 @@ MAIN_MENU_GROUPS = {
         "label": "🎁 الهدايا والمكافآت",
         "title": "🎁 *الهدايا والمكافآت*\n\nاختر من القائمة:",
         "actions": (
-            "daily_gift", "temporary_gift", "use_promo",
+            "temporary_gift", "use_promo",
             "top_ref_today", "referral_contest_view", "gmail_points",
             "forced_ref", "thank_owner",
         ),
@@ -279,15 +277,24 @@ MAIN_MENU_GROUPS = {
         "title": "💼 *حسابي ومحفظتي*\n\nاختر من القائمة:",
         "actions": (
             "my_info", "my_numbers",
-            "transfer_points", "contributor_accounts", "share_account:menu",
-            "buyback:start",
+            "transfer_points", "share_account:menu",
         ),
     },
 }
 
 
+# أزرار انتقلت من الشاشة الأولى إلى داخل زر «⭐ تجميع نقاط» (قائمة collect_points).
+COLLECT_POINTS_MAIN_ACTIONS = (
+    "referral", "buyback:start", "contributor_accounts", "daily_gift",
+)
+
+
 def _filtered_main_menu_items(is_owner=False):
     menu_items = visible_main_menu_items(get_menu_items("main"), is_owner)
+    menu_items = [
+        item for item in menu_items
+        if item["action_value"] not in COLLECT_POINTS_MAIN_ACTIONS
+    ]
     if not is_legendary_services_visible():
         menu_items = [
             item for item in menu_items
@@ -322,9 +329,6 @@ def main_menu_group_kb(group_key, is_owner=False):
         if _group_of_action(item["action_value"]) == group_key
     ]
     rows = build_kb_rows(items)
-    if group_key == "wallet":
-        # عرض طلبات الرشق من المواقع (حالة، واصل، متبقي) — بلا اسم موقع.
-        rows.insert(0, [InlineKeyboardButton("📋 عرض طلباتي", callback_data="smo:0")])
     rows.append([InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="main_menu")])
     return InlineKeyboardMarkup(rows)
 
@@ -348,8 +352,6 @@ def main_menu_kb(
             present_groups.append(group_key)
 
     rows = build_kb_rows(top_items)
-    # زر المساعد الذكي: دائماً أول صف في القائمة الرئيسية.
-    rows = list(aih_button_row(is_owner)) + list(clone_button_row(is_owner)) + rows
     # أزرار المجموعات قبل أزرار الدعم والإحالة: نضعها في صف واحد جنباً إلى جنب.
     if present_groups:
         group_row = [
@@ -373,8 +375,6 @@ def main_menu_kb(
     _place_currency_exchange_button(rows)
     if is_owner or is_tgnum_visible():
         _ensure_tgnum_button(rows, "main", "tgnum:start", "📲 أرقام تلي كل دول العالم")
-    if is_owner:
-        rows.append([InlineKeyboardButton("📊 زر التفاصيل", callback_data="od:menu")])
     if is_supervisor_user:
         rows.append([InlineKeyboardButton("🛡 لوحة المشرف", callback_data="sv:panel")])
     if is_number_admin_user:
@@ -983,39 +983,38 @@ OWNER_SETTINGS_GROUPS = [
     ("numbers", "📱 أرقام تيليجرام", (
         "os:manage_numbers", "os:manage_num_codes", "os:edit_number_cost",
         "os:edit_number_stars", "os:toggle_number_exchange", "os:edit_exchange_msg",
-        "os:bot_ref_numbers", "tgnum:admin", "os:edit_numbers_group",
+        "os:bot_ref_numbers", "tgnum:admin",
     ), ()),
     ("prices", "💰 الأسعار والعملات", (
-        "os:pa:ask", "os:edit_star_rate", "os:edit_exchange_rate", "os:edit_jewel_star_price", "os:edit_jewel_to_points_rate",
+        "os:edit_star_rate", "os:edit_exchange_rate", "os:edit_jewel_star_price", "os:edit_jewel_to_points_rate",
         "os:edit_points_to_jewel_rate", "os:manage_star_packages", "os:manage_points",
     ), ()),
     ("rewards", "🎁 الإحالات والهدايا", (
-        "os:edit_referral", "os:referral_levels", "os:ref_type_toggle", "os:ref_fraud_toggle", "os:ref_l1_jewels",
+        "os:edit_new_users_group", "os:edit_referral", "os:referral_levels", "os:ref_type_toggle", "os:ref_fraud_toggle", "os:ref_l1_jewels",
         "os:ref_level_add", "os:referral_rewards", "os:referral_daily_free",
         "os:top_referrers", "os:weekly_ref", "os:referral_contest", "os:edit_join_reward",
         "os:edit_daily_gift", "os:create_temporary_gift", "os:edit_leave_penalty",
         "os:edit_leave_grace", "os:create_promo", "os:list_promos", "os:search_code",
-        "os:manage_prizes", "feed:menu",
-    ), ("os:ref_level_del:", "os:refv:")),
+        "os:manage_prizes",
+    ), ("os:ref_level_del:",)),
     ("channels", "📡 الاشتراك الإجباري", (
-        "os:mc_log:0", "os:mc_stats", "os:manage_channels", "os:edit_mstars_min", "os:edit_mstars_t1max",
+        "os:manage_channels", "os:edit_mstars_min", "os:edit_mstars_t1max",
         "os:edit_mstars_t1p", "os:edit_mstars_t2p", "os:edit_mpoints_price",
-        "os:edit_mpoints_min",
+        "os:edit_mpoints_min", "os:join_prices",
     ), ()),
     ("gmail", "📧 جيميل", (
         "os:list_gmail", "os:verified_gmail", "os:all_gmail_history",
     ), ("os:edit_gmail", "os:edit_reject")),
     ("accounts", "🛡 الحسابات والمشرفون", (
         "os:toggle_buyback_visible", "buyback:owner:list", "os:edit_buyback_price",
-        "os:edit_buyback_restricted_price", "os:edit_buyback_stage1", "os:edit_buyback_stage2",
-        "os:add_supervisor", "os:list_supervisors",
-        "os:sv_accounts", "os:account_info", "os:ma:menu",
+        "os:edit_buyback_restricted_price", "os:add_supervisor", "os:list_supervisors",
+        "os:sv_accounts", "os:account_info",
     ), ()),
     ("general", "⚙️ عام وإدارة", (
         "os:member_tracking", "os:ban_menu", "os:restricted_members", "os:edit_welcome",
         "os:edit_contact", "os:edit_contact_label", "os:thank_owner_settings",
         "os:edit_support_label", "os:broadcast", "os:stats", "os:toggle_maintenance",
-        "os:manage_buttons", "mb_menu:owner_settings", "os:openai_api", "aih:panel", "clone:panel",
+        "os:manage_buttons", "mb_menu:owner_settings", "os:openai_api",
     ), ()),
 ]
 OWNER_SETTINGS_GROUP_TITLES = {key: title for key, title, _v, _p in OWNER_SETTINGS_GROUPS}
@@ -1126,16 +1125,6 @@ def _build_owner_settings_kb(group_key=None):
                     f"{btn.text}: {_buyback_restricted_price_label}",
                     callback_data=btn.callback_data,
                 )
-            elif btn.callback_data == "os:edit_buyback_stage1":
-                row[i] = InlineKeyboardButton(
-                    f"{btn.text}: {format_buyback_hours(_buyback_stage_hours(1))}",
-                    callback_data=btn.callback_data,
-                )
-            elif btn.callback_data == "os:edit_buyback_stage2":
-                row[i] = InlineKeyboardButton(
-                    f"{btn.text}: {format_buyback_hours(_buyback_stage_hours(2))}",
-                    callback_data=btn.callback_data,
-                )
     rows.append([InlineKeyboardButton("🔙 إعدادات المالك", callback_data="owner_settings")])
     return InlineKeyboardMarkup(rows)
 
@@ -1155,19 +1144,6 @@ def _owner_settings_visible_items():
         items.append({
             "id": -1, "menu": "owner_settings", "label": "📲 إعدادات أرقام تلي",
             "action_type": "builtin", "action_value": "tgnum:admin",
-            "width": 1, "enabled": 1,
-        })
-    # زر سجل القنوات الإجبارية: يظهر دائماً داخل قسم «الاشتراك الإجباري»
-    if not any(item["action_value"] == "os:mc_log:0" for item in items):
-        items.append({
-            "id": -2, "menu": "owner_settings", "label": "📊 سجل القنوات الإجبارية",
-            "action_type": "builtin", "action_value": "os:mc_log:0",
-            "width": 1, "enabled": 1,
-        })
-    if not any(item["action_value"] == "os:mc_stats" for item in items):
-        items.append({
-            "id": -3, "menu": "owner_settings", "label": "🔎 إحصائيات قناة إجبارية",
-            "action_type": "builtin", "action_value": "os:mc_stats",
             "width": 1, "enabled": 1,
         })
     return items
@@ -1196,8 +1172,6 @@ def _owner_settings_groups_markup():
         if counts.get(key)
     ]
     rows = [buttons[index:index + 2] for index in range(0, len(buttons), 2)]
-    rows.insert(0, [InlineKeyboardButton("📊 زر التفاصيل", callback_data="od:menu")])
-    rows.insert(1, [InlineKeyboardButton("⭐ استرجاع النجوم", callback_data="ebx:menu")])
     rows.append([InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="main_menu")])
     return InlineKeyboardMarkup(rows)
 
@@ -1256,6 +1230,12 @@ def account_info_kb() -> InlineKeyboardMarkup:
             InlineKeyboardButton(
                 "📊 حالة كل الحسابات",
                 callback_data="os:account_statuses",
+            ),
+        ],
+        [
+            InlineKeyboardButton(
+                "🔎 فحص صلاحية الجلسات",
+                callback_data="os:session_health",
             ),
         ],
         [

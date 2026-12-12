@@ -7,173 +7,6 @@ while the sentinel lets the dispatcher continue to the next group.
 from . import shared as _shared
 globals().update({key: value for key, value in vars(_shared).items() if not key.startswith("__")})
 
-def _referral_rewards_text() -> str:
-    """نص إدارة تغيير مكافأة الإحالة."""
-    tiers = list_referral_reward_tiers()
-    lines = [
-        "🎁 *تغيير مكافأة الإحالة عند بلوغ عدد معين*",
-        "",
-        "تُستخدم مكافأة الشريحة الأعلى التي وصل إليها العضو مع كل إحالة مكتملة.",
-        "",
-    ]
-    if not tiers:
-        lines.append("لا توجد شرائح مضافة. سيُستخدم السعر الأساسي من إعداد نقاط الدعوة.")
-    else:
-        for tier in tiers:
-            lines.append(
-                f"• {tier['referral_count']} إحالة → "
-                f"{tier['points_per_referral']} نقطة لكل إحالة"
-            )
-    return "\n".join(lines)
-
-
-def _referral_rewards_kb() -> InlineKeyboardMarkup:
-    rows = []
-    for tier in list_referral_reward_tiers():
-        rows.append([
-            InlineKeyboardButton(
-                f"🗑 حذف شريحة {tier['referral_count']}",
-                callback_data=f"os:referral_reward_delete:{tier['id']}",
-            )
-        ])
-    rows.append([
-        InlineKeyboardButton("➕ إضافة/تعديل شريحة", callback_data="os:referral_reward_add")
-    ])
-    rows.append([
-        InlineKeyboardButton("⏱ إعادة الضبط اليومية", callback_data="os:referral_daily_free")
-    ])
-    rows.append([
-        InlineKeyboardButton("🔙 إعدادات المالك", callback_data="owner_settings")
-    ])
-    return InlineKeyboardMarkup(rows)
-
-
-def _referral_levels_text() -> str:
-    """نص شاشة مستويات الإحالة ونوع المكافأة."""
-    rt = get_referral_reward_type()
-    type_label = "💎 جواهر" if rt == "jewels" else "💰 نقاط"
-    base_points = get_setting("referral_points") or "30"
-    lines = [
-        "🪜 *مستويات مكافأة رابط الدعوة*",
-        "",
-        f"نوع المكافأة الحالي: *{type_label}* (نوع واحد فقط يُمنح)",
-        "",
-        "🛡 حماية الإحالات: " + ("مفعّلة" if referral_fraud_protection_enabled() else "معطّلة")
-        + " — عند انضمام المدعو في نفس الثانية إلى 50% أو أكثر من القنوات الإجبارية (قناتان على الأقل) "
-        "تُصفَّر نقاط وجواهر الداعي وتُلغى طلباته الجارية دون تعويض.",
-        "",
-        "المستوى 1 = من دعاه العضو مباشرة.",
-        "المستوى 2 فما فوق = من دعاهم مدعوّو العضو، وهكذا.",
-        "",
-        f"• المستوى 1 نقاط: {base_points} (وتؤثر عليها شرائح مكافأة الإحالة)",
-        f"• المستوى 1 جواهر: {fmt_referral_amount('jewels', get_referral_level1_jewels())}",
-    ]
-    levels = list_referral_level_rewards()
-    if levels:
-        for lv in levels:
-            lines.append(
-                f"• المستوى {lv['level']}: {int(lv['points']):,} نقطة | "
-                f"{fmt_referral_amount('jewels', lv['jewels'])}"
-            )
-    else:
-        lines.append("• لا توجد مستويات إضافية (2 فما فوق).")
-    return "\n".join(lines)
-
-
-def _weekly_ref_text() -> str:
-    p1, p2, p3 = get_weekly_referral_prizes()
-    return (
-        "🏅 *جوائز الأكثر دعوة الأسبوعي*\n\n"
-        "تُصرف تلقائياً (جواهر) لأكثر ثلاثة أعضاء دعوةً في الأسبوع، "
-        "من الاثنين 00:00 إلى الاثنين التالي بتوقيت +3.\n\n"
-        f"🥇 المركز الأول: {fmt_weekly_amount(p1)} جوهرة\n"
-        f"🥈 المركز الثاني: {fmt_weekly_amount(p2)} جوهرة\n"
-        f"🥉 المركز الثالث: {fmt_weekly_amount(p3)} جوهرة\n"
-        f"📌 الحد الأدنى للفوز: {get_weekly_referral_min_invites()} دعوة مكتملة\n\n"
-        "القيمة 0 تعطّل جائزة ذلك المركز. من لم يبلغ الحد الأدنى لا يفوز "
-        "ولو كان في المراكز الثلاثة."
-    )
-
-
-def _weekly_ref_kb() -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("✏️ جائزة المركز الأول", callback_data="os:wk_edit:1")],
-        [InlineKeyboardButton("✏️ جائزة المركز الثاني", callback_data="os:wk_edit:2")],
-        [InlineKeyboardButton("✏️ جائزة المركز الثالث", callback_data="os:wk_edit:3")],
-        [InlineKeyboardButton("📌 الحد الأدنى للدعوات", callback_data="os:wk_edit:min")],
-        [InlineKeyboardButton("🔙 إعدادات المالك", callback_data="owner_settings")],
-    ])
-
-
-def _referral_levels_kb() -> InlineKeyboardMarkup:
-    rt = get_referral_reward_type()
-    rows = [
-        [InlineKeyboardButton(
-            "🔄 التحويل إلى جواهر" if rt == "points" else "🔄 التحويل إلى نقاط",
-            callback_data="os:ref_type_toggle",
-        )],
-        [InlineKeyboardButton(
-            "🛡 الحماية: مفعّلة ✅ (اضغط للتعطيل)" if referral_fraud_protection_enabled()
-            else "🛡 الحماية: معطّلة ❌ (اضغط للتفعيل)",
-            callback_data="os:ref_fraud_toggle",
-        )],
-        [InlineKeyboardButton("✏️ المستوى 1 — نقاط", callback_data="os:edit_referral")],
-        [InlineKeyboardButton("✏️ المستوى 1 — جواهر", callback_data="os:ref_l1_jewels")],
-        [InlineKeyboardButton("➕ إضافة/تعديل مستوى (2+)", callback_data="os:ref_level_add")],
-    ]
-    for lv in list_referral_level_rewards():
-        rows.append([InlineKeyboardButton(
-            f"🗑 حذف المستوى {lv['level']}",
-            callback_data=f"os:ref_level_del:{lv['level']}",
-        )])
-    rows.append([InlineKeyboardButton("🔙 إعدادات المالك", callback_data="owner_settings")])
-    return InlineKeyboardMarkup(rows)
-
-
-def _referral_daily_free_text() -> str:
-    """نص إدارة الحق المجاني المؤقت الذي يُعاد منحه يومياً."""
-    tiers = list_referral_daily_free_tiers()
-    lines = [
-        "⏱ *إعادة الضبط اليومية للإحالات*",
-        "",
-        "تُحتسب فقط الإحالات المكتملة خلال اليوم الواحد (00:00:00 → 23:59:59 بتوقيت UTC)، ويبدأ العداد من الصفر كل يوم.",
-        "عند بلوغ العدد يحصل العضو على 250 حساب رشق مجاني خلال المدة المحددة؛ ما زاد عن 250 يُدفع، وما لم يُستهلك منها يسقط بانتهاء المدة.",
-        "",
-    ]
-    if not tiers:
-        lines.append("لا توجد شرائح مجانية مضافة حالياً.")
-    else:
-        for tier in tiers:
-            lines.append(
-                f"• {tier['referral_count']} إحالة → "
-                f"250 حساب مجاني خلال {tier['free_minutes']} دقيقة (يومياً)"
-            )
-    return "\n".join(lines)
-
-
-def _referral_daily_free_kb() -> InlineKeyboardMarkup:
-    rows = []
-    for tier in list_referral_daily_free_tiers():
-        rows.append([
-            InlineKeyboardButton(
-                f"🗑 حذف {tier['referral_count']} إحالة",
-                callback_data=f"os:referral_daily_free_delete:{tier['id']}",
-            )
-        ])
-    rows.append([
-        InlineKeyboardButton(
-            "➕ إضافة/تعديل مدة مجانية",
-            callback_data="os:referral_daily_free_add",
-        )
-    ])
-    rows.append([
-        InlineKeyboardButton("🎁 مكافأة الإحالة", callback_data="os:referral_rewards")
-    ])
-    rows.append([
-        InlineKeyboardButton("🔙 إعدادات المالك", callback_data="owner_settings")
-    ])
-    return InlineKeyboardMarkup(rows)
-
 async def export_ready_sessions(context, user_id, edit_message, requested_count=None):
     """فحص الحسابات غير المقيّدة وتصدير العدد المطلوب من جلساتها."""
     await edit_message(
@@ -525,37 +358,89 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
                                        reply_markup=fund_channel_kb())
             return
 
-        if data in ("fund:mandatory", "fund:internal", "fund:mandatory:points"):
-            # التمويل يُدفع بالنجوم أو الجواهر فقط (لا نقاط).
-            _kind = "internal" if data == "fund:internal" else "mandatory"
+        if data == "fund:mandatory":
+            _stars_min    = int(get_setting("mandatory_stars_min_members")    or "50")
+            _stars_t1_max = int(get_setting("mandatory_stars_tier1_max")      or "120")
+            _t1_x100      = int(get_setting("mandatory_stars_tier1_price_x100") or "50")
+            _t2_x100      = int(get_setting("mandatory_stars_tier2_price_x100") or "33")
+            _pts_price    = int(get_setting("mandatory_points_price") or "5")
+            _pts_min      = int(get_setting("mandatory_points_min")   or "50")
             await q.edit_message_text(
-                f"📢 *تمويل قناة {FUND_KIND_LABELS[_kind]}*\n\n"
-                f"الدفع متاح *بالنجوم ⭐ أو الجواهر 💎 فقط*\n\n"
-                f"📊 *الأسعار:*\n{fund_price_lines(_kind)}"
-                f"💎 بالجواهر: نفس الرقم مضروباً بمعدل الجواهر "
-                f"(1 ⭐ = {fmt_decimal(get_jewels_per_star())} 💎).\n\n"
-                f"اختر طريقة الدفع:",
+                f"📢 *تمويل قناة إجباري*\n\n"
+                f"اختر طريقة الدفع:\n\n"
+                f"⭐ *بالنجوم:* {_stars_min:,}–{_stars_t1_max:,} عضو → كل عضوان بـ 1⭐ | {_stars_t1_max+1:,}+ → كل 3 بـ 1⭐\n"
+                f"💰 *بالنقاط:* {_pts_price} نقطة/عضو | حد أدنى {_pts_min:,} عضو",
                 parse_mode=ParseMode.MARKDOWN,
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("⭐ الدفع بالنجوم", callback_data=f"fund:{_kind}:stars")],
-                    [InlineKeyboardButton("💎 الدفع بالجواهر", callback_data=f"fund:{_kind}:jewels")],
+                    [InlineKeyboardButton("⭐ الدفع بالنجوم", callback_data="fund:mandatory:stars")],
+                    [InlineKeyboardButton("💰 الدفع بالنقاط", callback_data="fund:mandatory:points")],
                     [InlineKeyboardButton("🔙 رجوع", callback_data="fund_channel")],
                 ])
             )
             return
 
-        if data in ("fund:mandatory:stars", "fund:mandatory:jewels",
-                    "fund:internal:stars", "fund:internal:jewels"):
-            _, _kind, _pay = data.split(":")
-            _min = fund_min_members(_kind)
-            context.user_data["fund_type"] = _kind
-            context.user_data["fund_pay"]  = _pay
+        if data == "fund:mandatory:stars":
+            _stars_min    = int(get_setting("mandatory_stars_min_members")    or "50")
+            _stars_t1_max = int(get_setting("mandatory_stars_tier1_max")      or "120")
+            _t1_x100      = int(get_setting("mandatory_stars_tier1_price_x100") or "50")
+            _t2_x100      = int(get_setting("mandatory_stars_tier2_price_x100") or "33")
+            context.user_data["fund_type"] = "mandatory"
             context.user_data["state"]     = "await_fund_member_count"
-            _pay_txt = "النجوم ⭐" if _pay == "stars" else "الجواهر 💎"
-            _min_txt = f"  • الحد الأدنى: *{_min:,} عضو*\n" if _min > 0 else ""
             await q.edit_message_text(
-                f"📢 *تمويل قناة {FUND_KIND_LABELS[_kind]} — الدفع بـ{_pay_txt}*\n\n"
-                f"📊 *الأسعار:*\n{fund_price_lines(_kind)}{_min_txt}\n"
+                f"📢 *تمويل إجباري — الدفع بالنجوم ⭐*\n\n"
+                f"📊 *جدول الأسعار:*\n"
+                f"  • {_stars_min:,} – {_stars_t1_max:,} عضو: كل *عضوان* بـ *1 ⭐*\n"
+                f"  • {_stars_t1_max+1:,} وأكثر: كل *3 أعضاء* بـ *1 ⭐*\n"
+                f"  • الحد الأدنى: *{_stars_min:,} عضو*\n\n"
+                f"📊 *الخطوة 1/3:* أرسل *عدد أعضاء قناتك* الحالي:",
+                parse_mode=ParseMode.MARKDOWN
+            )
+            return
+
+        if data == "fund:mandatory:points":
+            _pts_price = int(get_setting("mandatory_points_price") or "5")
+            _pts_min   = int(get_setting("mandatory_points_min")   or "50")
+            context.user_data["fund_type"] = "mandatory_points"
+            context.user_data["state"]     = "await_fund_member_count"
+            await q.edit_message_text(
+                f"📢 *تمويل إجباري — الدفع بالنقاط 💰*\n\n"
+                f"💰 السعر: *{_pts_price} نقطة لكل عضو*\n"
+                f"👥 الحد الأدنى: *{_pts_min:,} عضو*\n\n"
+                f"📊 *الخطوة 1/3:* أرسل *عدد أعضاء قناتك* الحالي:",
+                parse_mode=ParseMode.MARKDOWN
+            )
+            return
+            # ─── تمويل إجباري بالنجوم (Stars) ───
+            _stars_min    = int(get_setting("mandatory_stars_min_members")    or "50")
+            _stars_t1_max = int(get_setting("mandatory_stars_tier1_max")      or "120")
+            _t1_x100      = int(get_setting("mandatory_stars_tier1_price_x100") or "50")
+            _t2_x100      = int(get_setting("mandatory_stars_tier2_price_x100") or "33")
+            context.user_data["fund_type"] = "mandatory"
+            context.user_data["state"]     = "await_fund_member_count"
+            await q.edit_message_text(
+                f"📢 *تمويل قناة إجباري — الدفع بالنجوم ⭐*\n\n"
+                f"✅ ستُضاف قناتك كقناة اشتراك إجباري في البوت\n\n"
+                f"📊 *جدول الأسعار:*\n"
+                f"  • {_stars_min:,} – {_stars_t1_max:,} عضو: كل *عضوان* بـ *1 ⭐*\n"
+                f"  • {_stars_t1_max+1:,} وأكثر: كل *3 أعضاء* بـ *1 ⭐*\n"
+                f"  • الحد الأدنى: *{_stars_min:,} عضو*\n\n"
+                f"📊 *الخطوة 1/3:* أرسل *عدد أعضاء قناتك* الحالي:",
+                parse_mode=ParseMode.MARKDOWN
+            )
+            return
+
+        if data == "fund:internal":
+            cost_per = get_setting("internal_channel_cost") or "100"
+            min_members = get_setting("internal_channel_min_members") or "0"
+            context.user_data["fund_type"] = "internal"
+            context.user_data["state"]     = "await_fund_member_count"
+            min_txt = f"👥 الحد الأدنى للأعضاء: *{int(min_members):,}*\n" if int(min_members) > 0 else ""
+            await q.edit_message_text(
+                f"🔄 *تمويل قناة داخلي بطيء*\n\n"
+                f"✅ ستُضاف قناتك في قسم انضم بقنوات\n"
+                f"👥 الأعضاء يجمعون نقاط وينضمون لقناتك\n"
+                f"💰 السعر: *{cost_per} نقطة لكل عضو*\n"
+                f"{min_txt}\n"
                 f"📊 *الخطوة 1/3:* أرسل *عدد أعضاء قناتك* الحالي:",
                 parse_mode=ParseMode.MARKDOWN
             )
@@ -569,84 +454,108 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
                 context.user_data["state"] = "main_menu"
                 await q.edit_message_text("❌ تم إلغاء تمويل القناة.", reply_markup=main_menu_kb(is_own))
                 return
-            _kind = context.user_data.get("fund_type", "mandatory")
             channel = context.user_data.get("fund_channel_username", "")
             member_count = int(context.user_data.get("fund_member_count", 0))
             total_stars = int(context.user_data.get("fund_stars_total", 0))
-            if _kind not in FUND_KINDS or not channel or member_count < 1 or total_stars < 1:
+            if not channel or member_count < 1 or total_stars < 1:
                 context.user_data["state"] = "main_menu"
                 await q.edit_message_text("⚠️ بيانات التمويل غير مكتملة. ابدأ من جديد.", reply_markup=main_menu_kb(is_own))
                 return
             context.user_data["state"] = "main_menu"
+            await q.answer("✅ تم التأكيد، ستظهر الفاتورة الآن.")
             await q.edit_message_text("⏳ جارٍ تحضير فاتورة النجوم...")
             await context.bot.send_invoice(
                 chat_id=user.id,
-                title=f"تمويل {FUND_KIND_LABELS[_kind]} — @{channel}",
-                description=f"تمويل {member_count:,} عضو لقناة @{channel} ({FUND_KIND_LABELS[_kind]})",
-                payload=f"fund_{_kind}:{user.id}:{member_count}:{channel}:{total_stars}",
+                title=f"اشتراك إجباري — @{channel}",
+                description=f"تمويل {member_count:,} عضو كاشتراك إجباري في قناة @{channel}",
+                payload=f"fund_mandatory:{user.id}:{member_count}:{channel}:{total_stars}",
                 provider_token="", currency="XTR",
-                prices=[LabeledPrice(f"تمويل @{channel}", total_stars)],
+                prices=[LabeledPrice(f"تمويل إجباري @{channel}", total_stars)],
             )
             return
-
         if data == "fund_confirm:yes":
-            # دفع التمويل بالجواهر. تُصفَّر الحالة فوراً قبل أي await حتى لا تُخصم الجواهر مرتين.
-            if context.user_data.get("state") != "await_fund_confirm" or context.user_data.get("fund_pay") != "jewels":
-                await q.answer("⚠️ انتهت صلاحية طلب التمويل.", show_alert=True)
-                return
-            _kind        = context.user_data.get("fund_type", "mandatory")
+            fund_type    = context.user_data.get("fund_type", "mandatory")
             channel      = context.user_data.get("fund_channel_username", "")
-            member_count = int(context.user_data.get("fund_member_count", 0) or 0)
-            context.user_data["state"] = "main_menu"
-            for _k in ("fund_channel_username", "fund_member_count", "fund_stars_total", "fund_jewels_total", "fund_pay"):
-                context.user_data.pop(_k, None)
-            if _kind not in FUND_KINDS or not channel or member_count < 1:
+            member_count = context.user_data.get("fund_member_count", 1)
+            cost_key     = "mandatory_channel_cost" if fund_type in ("mandatory", "mandatory_points") else "internal_channel_cost"
+            cost_per     = int(get_setting(cost_key) or "200")
+            cost         = context.user_data.get("fund_total_cost", cost_per * member_count)
+            ft_label     = "إجباري سريع" if fund_type in ("mandatory", "mandatory_points") else "داخلي بطيء"
+            channel_md   = md_escape(channel)
+            if not channel:
                 await q.edit_message_text("⚠️ انتهت الجلسة، ابدأ من جديد.", reply_markup=main_menu_kb(is_own))
+                context.user_data["state"] = "main_menu"
                 return
-            _quote  = fund_quote(_kind, member_count)
-            jewels  = _quote["jewels"]
-            if member_count < _quote["min"]:
-                await q.edit_message_text("⚠️ عدد الأعضاء أقل من الحد الأدنى.", reply_markup=main_menu_kb(is_own))
+            if not deduct_points(user.id, cost):
+                await q.edit_message_text(f"❌ نقاطك غير كافية. التكلفة الإجمالية: {cost:,} نقطة.", reply_markup=main_menu_kb(is_own))
+                context.user_data["state"] = "main_menu"
                 return
-            if deduct_jewels(user.id, jewels, reference=f"fund_{_kind}:{channel}") is None:
-                await q.edit_message_text(
-                    f"❌ جواهرك غير كافية. التكلفة: {fmt_decimal(jewels)} 💎.",
-                    reply_markup=main_menu_kb(is_own))
-                return
-            try:
-                is_queued, code = activate_channel_funding(
-                    user.id, _kind, channel, member_count, cost_jewels=jewels
+            code = next_order_code(user.id)
+        
+            is_queued = False
+            if fund_type in ("mandatory", "mandatory_points") and count_active_mandatory_channels() >= MANDATORY_MAX_ACTIVE:
+                is_queued = True
+        
+            with db_conn() as c:
+                c.execute(
+                    "INSERT INTO channel_funding (user_id,channel_username,funding_type,cost_points,target_members,current_members,status) "
+                    "VALUES (%s,%s,%s,%s,%s,0,'active')",
+                    (user.id, channel, fund_type, cost, member_count)
                 )
-            except Exception:
-                logger.exception("فشل تفعيل تمويل القناة بعد خصم الجواهر؛ تُعاد الجواهر")
-                add_jewels(user.id, jewels, reference=f"fund_refund:{channel}")
-                await q.edit_message_text("⚠️ تعذر تفعيل التمويل وأُعيدت جواهرك. حاول مجدداً.", reply_markup=main_menu_kb(is_own))
-                return
-            ft_label   = FUND_KIND_LABELS[_kind]
-            channel_md = md_escape(channel)
-            cost_txt   = f"{fmt_decimal(jewels)} 💎"
+                mc_fund_type = "mandatory" if fund_type in ("mandatory", "mandatory_points") else fund_type
+                c.execute(
+                    "INSERT INTO mandatory_channels (channel_username,owner_user_id,funding_type,active,queued) "
+                    "VALUES (%s,%s,%s,%s,%s) "
+                    "ON CONFLICT (channel_username) DO UPDATE SET funding_type=EXCLUDED.funding_type, owner_user_id=EXCLUDED.owner_user_id, "
+                    "active=EXCLUDED.active, queued=EXCLUDED.queued",
+                    (channel, user.id, mc_fund_type, 0 if is_queued else 1, 1 if is_queued else 0)
+                )
+            context.user_data["state"] = "main_menu"
+            context.user_data.pop("fund_channel_username", None)
+            context.user_data.pop("fund_member_count", None)
+            context.user_data.pop("fund_total_cost", None)
+        
             if is_queued:
                 await q.edit_message_text(
-                    f"⏳ *تم استلام تمويل قناتك وخُصمت الجواهر، لكنها في قائمة الانتظار حالياً.*\n\n"
-                    f"📢 القناة: @{channel_md}\n👥 عدد الأعضاء: {member_count:,}\n💎 التكلفة: *{cost_txt}*\n\n"
-                    f"⚠️ عدد القنوات الإجبارية النشطة بلغ الحد الأقصى ({MANDATORY_MAX_ACTIVE} قنوات).\n"
-                    f"✅ ستُفعَّل قناتك تلقائياً فور تحرّر مكان.",
-                    parse_mode=ParseMode.MARKDOWN, reply_markup=main_menu_kb(is_own))
+                    f"⏳ *تم استلام تمويل قناتك وسُحبت النقاط بنجاح، لكنها في قائمة الانتظار حالياً.*\n\n"
+                    f"📢 القناة: @{channel_md}\n"
+                    f"👥 عدد الأعضاء: {member_count:,}\n"
+                    f"💰 التكلفة: {cost_per} × {member_count:,} = *{cost:,} نقطة*\n\n"
+                    f"⚠️ عدد القنوات الإجبارية النشطة حالياً بلغ الحد الأقصى ({MANDATORY_MAX_ACTIVE} قنوات).\n"
+                    f"✅ ستُفعَّل قناتك تلقائياً وتظهر لجميع المستخدمين فور تحرّر أحد الأماكن (عند اكتمال إحدى القنوات العشرة).",
+                    parse_mode=ParseMode.MARKDOWN,
+                    reply_markup=main_menu_kb(is_own)
+                )
             else:
                 await q.edit_message_text(
-                    f"✅ *تم تفعيل تمويل قناتك بنجاح!*\n\n📢 القناة: @{channel_md}\n"
-                    f"⚙️ النوع: {ft_label}\n👥 عدد الأعضاء: {member_count:,}\n💎 التكلفة: *{cost_txt}*",
-                    parse_mode=ParseMode.MARKDOWN, reply_markup=main_menu_kb(is_own))
+                    f"✅ *تم تفعيل تمويل قناتك بنجاح!*\n\n"
+                    f"📢 القناة: @{channel_md}\n"
+                    f"⚙️ النوع: {ft_label}\n"
+                    f"👥 عدد الأعضاء: {member_count:,}\n"
+                    f"💰 التكلفة: {cost_per} × {member_count:,} = *{cost:,} نقطة*",
+                    parse_mode=ParseMode.MARKDOWN,
+                    reply_markup=main_menu_kb(is_own)
+                )
             await context.bot.send_message(
-                user.id, f"📌 *كود عمليتك:* `{code}`\nاحفظه قد تحتاجه لاحقاً.",
-                parse_mode=ParseMode.MARKDOWN)
-            _queue_note = "\n⏳ <b>ملاحظة:</b> دخلت قائمة الانتظار وستُفعَّل عند توفر مكان." if is_queued else ""
-            _terms = mandatory_terms_text_html() if _kind == "mandatory" else ""
+                user.id,
+                f"📌 *كود عمليتك:* `{code}`\nاحفظه قد تحتاجه لاحقاً.",
+                parse_mode=ParseMode.MARKDOWN
+            )
+        
+            _queue_note = "\n⏳ <b>ملاحظة:</b> دخلت قائمة الانتظار (الحد الأقصى ممتلئ) وستُفعَّل تلقائياً عند توفر مكان." if is_queued else ""
+            _terms = mandatory_terms_text_html() if fund_type in ("mandatory", "mandatory_points") else ""
             await notify_group(
                 context.application,
-                f"📢 <b>تمويل قناة {ft_label} — جواهر</b>\n📡 القناة: @{channel}\n"
-                f"👥 {member_count:,} عضو\n💎 {cost_txt}\n📌 {code}{_queue_note}\n{_terms}",
-                parse_mode="HTML")
+                f"📢 <b>تمويل قناة {ft_label}</b>\n"
+                f"👤 <a href='tg://user?id={user.id}'>{user.full_name}</a>\n"
+                f"📡 القناة: @{channel}\n"
+                f"👥 {member_count:,} عضو\n"
+                f"💰 {cost:,} نقطة ({cost_per} × {member_count:,})\n"
+                f"📌 {code}"
+                f"{_queue_note}\n"
+                f"{_terms}",
+                parse_mode="HTML"
+            )
             return
 
         if data == "fund_confirm:no":
@@ -664,61 +573,6 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
                     context.user_data.pop(k, None)
             await q.edit_message_text("⚙️ *إعدادات المالك:*", parse_mode=ParseMode.MARKDOWN,
                                        reply_markup=owner_settings_kb())
-            return
-
-        if data == "os:openai_api" and is_own:
-            stored_key, environment_key = get_openai_api_key_details()
-            if stored_key:
-                status = f"✅ محفوظ داخل قاعدة البيانات: `{mask_api_key(stored_key)}`"
-            elif environment_key:
-                status = f"✅ مضبوط من متغير البيئة: `{mask_api_key(environment_key)}`"
-            else:
-                status = "❌ لا يوجد مفتاح مضبوط حالياً"
-            rows = [
-                [InlineKeyboardButton("➕ إضافة/تغيير المفتاح", callback_data="os:openai_api:set")],
-            ]
-            if stored_key:
-                rows.append([
-                    InlineKeyboardButton("🗑️ مسح المفتاح المحفوظ", callback_data="os:openai_api:delete"),
-                ])
-            rows.append([InlineKeyboardButton("🔙 إعدادات المالك", callback_data="owner_settings")])
-            await q.edit_message_text(
-                "🤖 *إعداد OpenAI*\n\n"
-                f"{status}\n\n"
-                "المفتاح مخفي عن الرسائل والسجلات. يمكنك تغييره أو مسحه في أي وقت.\n"
-                "المسح يزيل المفتاح الذي أُدخل من داخل البوت فقط؛ أما مفتاح البيئة فيبقى فعالاً.",
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=InlineKeyboardMarkup(rows),
-            )
-            return
-
-        if data == "os:openai_api:set" and is_own:
-            reset_owner_flow(context, state="os_await_openai_api_key")
-            await q.edit_message_text(
-                "🔐 *إضافة مفتاح OpenAI*\n\n"
-                "أرسل المفتاح في رسالة واحدة فقط.\n"
-                "لن أعرضه في الرد، وسيتم حفظه للمفتاح الجديد تلقائياً.\n\n"
-                "للإلغاء اضغط الزر أدناه.",
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("❌ إلغاء", callback_data="os:openai_api"),
-                ]]),
-            )
-            return
-
-        if data == "os:openai_api:delete" and is_own:
-            set_setting(OPENAI_API_KEY_SETTING, "")
-            await q.answer("✅ تم مسح مفتاح OpenAI المحفوظ.", show_alert=True)
-            await q.edit_message_text(
-                "🤖 *إعداد OpenAI*\n\n"
-                "✅ تم مسح المفتاح المحفوظ داخل البوت.\n"
-                "إذا كان لديك `OPENAI_API_KEY` في متغيرات البيئة فسيبقى هو المستخدم.",
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("➕ إضافة/تغيير المفتاح", callback_data="os:openai_api:set"),
-                    InlineKeyboardButton("🔙 إعدادات المالك", callback_data="owner_settings"),
-                ]]),
-            )
             return
 
         if data == "os:account_info" and is_own:
@@ -919,6 +773,25 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
                     text="✅ انتهى الفحص.",
                     reply_markup=_status_markup,
                 )
+            return
+
+        if data == "os:session_health" and is_own:
+            _sh_back = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔙 معلومات الحسابات", callback_data="os:account_info")],
+            ])
+            if not start_manual_session_scan(context.bot, q.message.chat_id):
+                await q.answer("⏳ هناك فحص جارٍ حالياً، انتظر انتهاءه.", show_alert=True)
+                return
+            await q.edit_message_text(
+                "🔎 *بدأ فحص صلاحية الجلسات*\n\n"
+                "يفحص البوت كل حساب أضفته ولديه جلسة، وسيصلك التقرير هنا عند الانتهاء.\n\n"
+                f"• الجلسة المنتهية يحاول البوت فتحها كل {SESSION_RETRY_INTERVAL_HOURS} ساعة.\n"
+                f"• بعد {SESSION_MAX_FAILED_RETRIES} محاولات فاشلة متتالية يُحذف الحساب "
+                "نهائياً بكل بياناته.\n"
+                "• انقطاع الشبكة المؤقت لا يُحتسب كفشل.",
+                parse_mode=ParseMode.MARKDOWN,
+                reply_markup=_sh_back,
+            )
             return
 
         if data == "os:scan_readable_accounts" and is_own:
@@ -1347,14 +1220,8 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
             menu, mid = rest.rsplit(":", 1)
             mid = int(mid)
             with db_conn() as c:
-                row = c.execute(
-                    "SELECT enabled, action_value FROM menu_items WHERE id=? AND menu=?",
-                    (mid, menu),
-                ).fetchone()
+                row = c.execute("SELECT enabled FROM menu_items WHERE id=? AND menu=?", (mid, menu)).fetchone()
                 if row:
-                    if menu_action_cannot_hide(row["action_value"]):
-                        await q.answer("🔒 هذا زر أساسي ولا يمكن إخفاؤه.", show_alert=True)
-                        return
                     new_enabled = 0 if row["enabled"] else 1
                     c.execute("UPDATE menu_items SET enabled=? WHERE id=? AND menu=?", (new_enabled, mid, menu))
             await q.answer("✅ تم التحديث")
@@ -1792,22 +1659,6 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
                 f"🌐 الموقع: *{site_name}*\n\nأرسل *رقم الخدمة* في هذا الموقع:",
                 parse_mode=ParseMode.MARKDOWN
             )
-            return
-
-        if data == "ns_use_api_name" and is_own:
-            name = (context.user_data.get("ns_api_name") or "").strip()
-            if not name:
-                await q.answer("⚠️ انتهت الجلسة، أعد إدخال رقم الخدمة.", show_alert=True)
-                return
-            context.user_data["ns_name"] = name
-            info = context.user_data.get("ns_info", {})
-            mn = info.get("min", 0)
-            kb = InlineKeyboardMarkup([[InlineKeyboardButton(f"✅ استخدم ({mn})", callback_data=f"os:ns_use_min:{mn}")]])
-            await q.edit_message_text(
-                f"✅ الاسم: {name}\n\n📉 *الحد الأدنى من الموقع: {mn}*\n\nاضغط الزر أو أرسل رقماً مختلفاً:",
-                parse_mode=ParseMode.MARKDOWN, reply_markup=kb
-            )
-            context.user_data["state"] = "ns_await_min"
             return
 
         if data.startswith("os:ns_use_min:") and is_own:
@@ -2393,261 +2244,20 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
 
         if data == "os:edit_referral" and is_own:
             context.user_data["state"] = "os_await_referral_val"
-            if get_referral_reward_type() == "jewels":
-                await q.edit_message_text(
-                    f"🔗 مكافأة الدعوة الأساسية الحالية: 💎 {fmt_decimal(get_referral_level1_jewels())} جوهرة\n\n"
-                    "أرسل القيمة الجديدة، وتقبل الأرقام العشرية مثل 0.01 أو 0.1."
-                )
-            else:
-                cur = get_setting("referral_points") or "30"
-                await q.edit_message_text(
-                    f"🔗 نقاط الدعوة الأساسية الحالية: {cur} نقطة\n\n"
-                    "أرسل القيمة الجديدة (أعداد صحيحة للنقاط).\n"
-                    "للمكافأة بالكسور مثل 0.01 بدّل نوع المكافأة إلى «جواهر» من «مستويات الدعوة».\n"
-                    "يمكنك ضبط الشرائح المتغيرة من زر «شرائح مكافآت الإحالات»."
-                )
-            return
-
-        if data == "os:referral_levels" and is_own:
-            await q.edit_message_text(
-                _referral_levels_text(),
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=_referral_levels_kb(),
-            )
-            return
-
-        if data == "os:weekly_ref" and is_own:
-            context.user_data["state"] = "main_menu"
-            await q.edit_message_text(
-                _weekly_ref_text(),
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=_weekly_ref_kb(),
-            )
-            return
-
-        if data.startswith("os:wk_edit:") and is_own:
-            which = data.split(":", 2)[2]
-            if which not in ("1", "2", "3", "min"):
-                return
-            context.user_data["state"] = f"os_await_wk_{which}"
-            if which == "min":
-                prompt = (
-                    "📌 أرسل أقل عدد دعوات مكتملة يلزم للفوز بأي جائزة أسبوعية "
-                    f"(الحالي: {get_weekly_referral_min_invites()}، أقل قيمة 1)."
-                )
-            else:
-                cur = get_weekly_referral_prizes()[int(which) - 1]
-                prompt = (
-                    f"🏅 أرسل جائزة المركز {which} بالجواهر "
-                    f"(الحالية: {fmt_weekly_amount(cur)}). أرسل 0 لتعطيلها."
-                )
-            await q.edit_message_text(prompt)
-            return
-
-        if data == "os:ref_fraud_toggle" and is_own:
-            set_setting("referral_fraud_protection", "0" if referral_fraud_protection_enabled() else "1")
-            await q.edit_message_text(
-                "✅ تم تغيير حالة الحماية.\n\n" + _referral_levels_text(),
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=_referral_levels_kb(),
-            )
-            return
-
-        if data == "os:ref_type_toggle" and is_own:
-            new_type = "points" if get_referral_reward_type() == "jewels" else "jewels"
-            set_setting("referral_reward_type", new_type)
-            await q.edit_message_text(
-                "✅ تم تغيير نوع المكافأة.\n\n" + _referral_levels_text(),
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=_referral_levels_kb(),
-            )
-            return
-
-        if data == "os:ref_l1_jewels" and is_own:
-            context.user_data["state"] = "os_await_ref_l1_jewels"
-            await q.edit_message_text(
-                "💎 أرسل عدد الجواهر التي يحصل عليها الداعي عن كل مدعو (المستوى 1).\n"
-                "مثال: `2` أو `0.5`",
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("🔙 إلغاء", callback_data="os:referral_levels")
-                ]]),
-            )
-            return
-
-        if data == "os:ref_level_add" and is_own:
-            context.user_data["state"] = "os_await_ref_level_num"
-            await q.edit_message_text(
-                f"➕ أرسل رقم المستوى (من 2 إلى {REFERRAL_MAX_LEVELS}).\n"
-                "المستوى 2 = من دعاهم مدعوّو العضو.",
-                reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("🔙 إلغاء", callback_data="os:referral_levels")
-                ]]),
-            )
-            return
-
-        if data.startswith("os:ref_level_del:") and is_own:
-            try:
-                delete_referral_level_reward(int(data.rsplit(":", 1)[1]))
-            except ValueError:
-                await q.answer("⚠️ المستوى غير صالح.", show_alert=True)
-                return
-            await q.edit_message_text(
-                "✅ تم حذف المستوى.\n\n" + _referral_levels_text(),
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=_referral_levels_kb(),
-            )
-            return
-
-        if data == "os:referral_rewards" and is_own:
-            await q.edit_message_text(
-                _referral_rewards_text(),
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=_referral_rewards_kb(),
-            )
-            return
-
-        if data == "os:referral_daily_free" and is_own:
-            await q.edit_message_text(
-                _referral_daily_free_text(),
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=_referral_daily_free_kb(),
-            )
-            return
-
-        if data == "os:referral_reward_add" and is_own:
-            context.user_data["state"] = "os_await_ref_tier_count"
-            await q.edit_message_text(
-                "➕ *إضافة شريحة تغيير المكافأة*\n\n"
-                "أرسل عدد الإحالات الذي تبدأ عنده الشريحة، مثل: `10`",
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("🔙 إلغاء", callback_data="os:referral_rewards")
-                ]]),
-            )
-            return
-
-        if data == "os:referral_daily_free_add" and is_own:
-            context.user_data["state"] = "os_await_ref_daily_count"
-            await q.edit_message_text(
-                "➕ *إضافة شريحة إعادة الضبط اليومية*\n\n"
-                "أرسل عدد الإحالات الذي يبدأ عنده الحق المجاني، مثل: `10`",
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=InlineKeyboardMarkup([[
-                    InlineKeyboardButton("🔙 إلغاء", callback_data="os:referral_daily_free")
-                ]]),
-            )
-            return
-
-        if data.startswith("os:referral_reward_delete:") and is_own:
-            try:
-                tier_id = int(data.rsplit(":", 1)[1])
-            except ValueError:
-                await q.answer("⚠️ الشريحة غير صالحة.", show_alert=True)
-                return
-            delete_referral_reward_tier(tier_id)
-            await q.edit_message_text(
-                "✅ تم حذف الشريحة.\n\n" + _referral_rewards_text(),
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=_referral_rewards_kb(),
-            )
-            return
-
-        if data.startswith("os:referral_daily_free_delete:") and is_own:
-            try:
-                tier_id = int(data.rsplit(":", 1)[1])
-            except ValueError:
-                await q.answer("⚠️ الشريحة غير صالحة.", show_alert=True)
-                return
-            delete_referral_daily_free_tier(tier_id)
-            await q.edit_message_text(
-                "✅ تم حذف شريحة الحق المجاني اليومي.\n\n"
-                + _referral_daily_free_text(),
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=_referral_daily_free_kb(),
-            )
+            cur = get_setting("referral_points") or "30"
+            await q.edit_message_text(f"🔗 نقاط الدعوة الحالية: {cur} نقطة\n\nأرسل القيمة الجديدة:")
             return
 
         if data == "os:edit_star_rate" and is_own:
             context.user_data["state"] = "os_await_star_rate"
-            cur = fmt_decimal(get_star_to_points_rate())
-            await q.edit_message_text(f"⭐ سعر النجمة (شحن) الحالي: {cur} نقطة\n\nأرسل القيمة الجديدة (يقبل الأرقام العشرية مثل 0.1 أو 2.5):")
-            return
-
-        if data == "os:edit_numbers_group" and is_own:
-            context.user_data["state"] = "os_await_numbers_group"
-            _cur_ng = get_numbers_group_chat() or "غير مضبوط (الإشعارات تصل لك في الخاص)"
-            await q.edit_message_text(
-                f"📲 كروب الأرقام والإحالات الحالي: {_cur_ng}\n\n"
-                "أرسل يوزر الكروب (@username) أو ايديه (-100…) أو رابطه العام، "
-                "وستصل إليه رسائل الأرقام وإشعارات الإحالات (من دعا من، ومن دخل بلا إحالة).\n\n"
-                "⚠️ أضف البوت إلى الكروب أولاً (ويفضّل مشرفاً). الرابط الخاص t.me/+… لا يكفي، "
-                "استخدم ايدي الكروب بدلاً منه.\n"
-                "أرسل «حذف» لإرجاع الإشعارات إلى الخاص."
-            )
-            return
-
-        if data == "os:edit_external_bot_key" and is_own:
-            context.user_data["state"] = "os_await_external_bot_key"
-            from .users import get_setting as _get_setting_ebk
-            _cur_ebk = (_get_setting_ebk("external_bot_api_key") or "").strip()
-            _cur_ebk_label = f"مضبوط (آخره …{_cur_ebk[-4:]})" if _cur_ebk else "غير مضبوط ❌"
-            await q.edit_message_text(
-                f"🔗 رمز ربط بوت خارجي (مثل Nshr) الحالي: {_cur_ebk_label}\n\n"
-                "أرسل أي نص/رمز سري تختاره (أرقام وحروف)، وضع نفس الرمز حرفياً داخل "
-                "البوت الآخر في «رمز ربط بوت Strat» حتى يتمكن من سحب الحسابات الجاهزة.\n\n"
-                "أرسل «حذف» لإلغاء الربط."
-            )
-            return
-
-        if data == "os:edit_new_users_group" and is_own:
-            context.user_data["state"] = "os_await_new_users_group"
-            _cur_group = str(get_setting("new_users_group") or "").strip() or "غير مضبوط"
-            await q.edit_message_text(
-                f"👥 كروب إشعارات الإحالات الحالي: {_cur_group}\n\n"
-                "أرسل يوزر الكروب (@username) أو ايديه (-100…) أو رابطه العام، "
-                "وسيصل إليه إشعار عند دخول كل عضو جديد: إن كان أحد دعاه يظهر الداعي، "
-                "وإن دخل بلا إحالة يظهر ذلك أيضاً.\n\n"
-                "⚠️ أضف البوت إلى الكروب أولاً (ويفضّل مشرفاً). الرابط الخاص t.me/+… لا يكفي، "
-                "استخدم ايدي الكروب بدلاً منه.\n"
-                "أرسل «حذف» لإيقاف الإشعارات."
-            )
-            return
-
-        if data == "os:edit_jewel_star_price" and is_own:
-            context.user_data["state"] = "os_await_jewel_star_price"
-            cur = fmt_decimal(get_jewels_per_star())
-            await q.edit_message_text(
-                f"💎 عدد الجواهر لكل نجمة (عند شحن الجواهر بالنجوم) الحالي: {cur}\n\n"
-                "أرسل عدد الجواهر التي تعطيها كل نجمة. مثال: أرسل 3 فتصبح كل نجمة = 3 جواهر.\n"
-                "يقبل الأرقام العشرية مثل 0.3 أو 1.5. العضو يختار عدد النجوم التي يدفعها وتُحسب جواهره = النجوم × هذه القيمة."
-            )
+            cur = get_setting("star_to_points") or "250"
+            await q.edit_message_text(f"⭐ سعر النجمة (شحن) الحالي: {cur} نقطة\n\nأرسل القيمة الجديدة:")
             return
 
         if data == "os:edit_exchange_rate" and is_own:
             context.user_data["state"] = "os_await_exchange_rate"
-            cur = fmt_decimal(get_exchange_star_rate())
-            await q.edit_message_text(f"🏆 سعر نجمة الجوائز الحالي: {cur} جوهرة\n\nأرسل القيمة الجديدة (بالجواهر). يقبل الأرقام العشرية مثل 0.01 أو 0.5:")
-            return
-
-        if data == "os:edit_jewel_to_points_rate" and is_own:
-            context.user_data["state"] = "os_await_jewels_to_points_rate"
-            current = get_currency_exchange_rates()["jewels_to_points"]
-            await q.edit_message_text(
-                f"💎 معدل تحويل المجوهرات إلى نقاط الحالي: 1 مجوهرة = {current:,} نقطة.\n\n"
-                "أرسل عدد النقاط لكل مجوهرة (رقم صحيح أكبر من صفر):"
-            )
-            return
-
-        if data == "os:edit_points_to_jewel_rate" and is_own:
-            context.user_data["state"] = "os_await_points_to_jewels_rate"
-            current = get_currency_exchange_rates()["points_to_jewels"]
-            await q.edit_message_text(
-                f"💰 سعر شراء الجوهرة الحالي: {current:,} نقطة لكل 1 مجوهرة.\n\n"
-                "أرسل عدد النقاط التي سيدفعها العضو مقابل مجوهرة واحدة "
-                "(رقم صحيح أكبر من صفر).\n"
-                "العضو يدخل عدد النقاط التي يريد دفعها، ويُحسب مقدار المجوهرات وفق هذا المعدل:"
-            )
+            cur = get_setting("exchange_star_rate") or "2000"
+            await q.edit_message_text(f"🏆 سعر نجمة الجوائز الحالي: {cur} نقطة\n\nأرسل القيمة الجديدة:")
             return
 
         if data == "os:edit_exchange_msg" and is_own:
@@ -2718,67 +2328,6 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
                 "\n".join(_raksh_lines),
                 parse_mode=ParseMode.MARKDOWN,
                 reply_markup=InlineKeyboardMarkup(_raksh_buttons),
-            )
-            return
-
-        if data == "os:raksh_admins" and is_own:
-            context.user_data["state"] = "os_await_raksh_admin_id"
-            context.user_data.pop("raksh_admin_target_id", None)
-            await q.edit_message_text(
-                "👤 *ادمنية الرشق*\n\n"
-                "أرسل Telegram ID للمستخدم المطلوب.\n"
-                "أرسل أرقاماً فقط، مثال: `123456789`.",
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("🔙 إلغاء", callback_data="owner_settings")]
-                ]),
-            )
-            return
-
-        if data.startswith("os:raksh_free:") and is_own:
-            _raksh_free_parts = data.split(":", 3)
-            if len(_raksh_free_parts) != 4 or _raksh_free_parts[2] not in {"on", "off"}:
-                await q.answer("⚠️ خيار الإعفاء غير صالح.", show_alert=True)
-                return
-
-            _raksh_target_id = context.user_data.get("raksh_admin_target_id")
-            _raksh_free_service = _raksh_free_parts[3]
-            try:
-                _raksh_target_id = int(_raksh_target_id)
-            except (TypeError, ValueError):
-                await q.answer(
-                    "⚠️ انتهت جلسة الـID. افتح «ادمنية الرشق» وأرسل الـID من جديد.",
-                    show_alert=True,
-                )
-                return
-
-            from .raksh_system import (
-                RAKSH_SERVICES,
-                raksh_admin_free_kb,
-                raksh_admin_free_text,
-                set_raksh_free_access,
-            )
-
-            if _raksh_free_service not in RAKSH_SERVICES:
-                await q.answer("⚠️ خدمة الرشق غير موجودة.", show_alert=True)
-                return
-
-            _free_enabled = _raksh_free_parts[2] == "on"
-            set_raksh_free_access(
-                _raksh_target_id,
-                _raksh_free_service,
-                _free_enabled,
-            )
-            await q.edit_message_text(
-                raksh_admin_free_text(_raksh_target_id),
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=raksh_admin_free_kb(_raksh_target_id),
-            )
-            await q.answer(
-                "✅ تم تفعيل المجانية."
-                if _free_enabled
-                else "✅ عادت الخدمة مدفوعة.",
-                show_alert=True,
             )
             return
 
@@ -2921,9 +2470,8 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
                     [InlineKeyboardButton("🔓 إزالة التحقق (2FA) من ملفات جلسة", callback_data="os:remove_2fa_mode")],
                     [InlineKeyboardButton("🔁 تدوير الجلسات (تجديد كل السيشن)", callback_data="os:rotate_sessions")],
                     [InlineKeyboardButton("🤝 مهام الإحالة التلقائية", callback_data="os:ref_tasks")],
-                    [InlineKeyboardButton("🕵️ بحث المالك (يوزر / ID / اسم)", callback_data="os:owner_search")],
                     [InlineKeyboardButton("🔎 بحث برقم هاتف", callback_data="os:phone_search")],
-                    [InlineKeyboardButton("📊 حالة الأرقام: مباع / مؤجّر", callback_data="os:owner_number_status")],
+                    [InlineKeyboardButton("🛒 الحسابات المبيوعة", callback_data="os:sold_accounts")],
                     [InlineKeyboardButton("⚠️ تعويض المظلومين / العمليات الفاشلة", callback_data="os:failed_deliveries")],
                     [InlineKeyboardButton("🔙 رجوع", callback_data="owner_settings")],
                 ])
@@ -2998,7 +2546,7 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
                 for row in manual_rows:
                     phone = row["phone_number"]
                     pe = c.execute(
-                        "SELECT id, user_id, points_cost, COALESCE(cost_currency,'points') AS cost_currency, compensated_at FROM prize_exchanges "
+                        "SELECT id, user_id, points_cost, compensated_at FROM prize_exchanges "
                         "WHERE prize_value=%s AND prize_type IN ('telegram_number','telegram_number_code','telegram_number_stars') "
                         "AND status='completed' ORDER BY id DESC LIMIT 1",
                         (phone,)
@@ -3014,7 +2562,7 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
                         if pe["compensated_at"]:
                             logger.info(f"⏭ delete_manual_numbers: {phone} عُوِّض مسبقاً، تخطّي.")
                             continue
-                        pts = cost_amount(pe["points_cost"], pe["cost_currency"])
+                        pts = pe["points_cost"]
                         uid = pe["user_id"]
                         pe_id_m = pe["id"]
                         rows_m = c.execute(
@@ -3025,11 +2573,11 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
                         ).rowcount
                         if rows_m == 0:
                             continue
-                        refund_exchange_cost(uid, pts, pe["cost_currency"], reference=f"manual_number_deleted:{pe_id_m}")
+                        add_points(uid, pts)
                         compensated += 1
-                        buyers_notified.append((uid, phone, pts, pe["cost_currency"]))
+                        buyers_notified.append((uid, phone, pts))
         
-            for uid, phone, pts, _cur in buyers_notified:
+            for uid, phone, pts in buyers_notified:
                 try:
                     await context.bot.send_message(
                         chat_id=uid,
@@ -3039,7 +2587,7 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
                             f"عزيزي العميل،\n"
                             f"الرقم الذي حصلت عليه `{phone}` تبيّن أنه أُضيف يدوياً "
                             f"ولا يضمن وصولك الكامل للحساب (بدون جلسة أو 2FA).\n\n"
-                            f"✅ *تم تعويضك فوراً بـ {pts:,} {exchange_unit(_cur)}* أُضيفت لرصيدك.\n\n"
+                            f"✅ *تم تعويضك فوراً بـ {pts:,} نقطة* أُضيفت لرصيدك.\n\n"
                             f"يمكنك استخدامها لشراء رقم جديد متاح بالكامل.\n"
                             f"نعتذر عن الإزعاج 🙏"
                         ),
@@ -3050,7 +2598,7 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
         
             summary = (
                 f"🗑️ *تم حذف {deleted_count} رقم يدوي*\n\n"
-                f"💰 *عُوِّض {compensated} مشترٍ* وأُعيد لهم رصيدهم كاملاً.\n"
+                f"💰 *عُوِّض {compensated} مشترٍ* وأُعيدت لهم نقاطهم كاملةً.\n"
             )
             if deleted_count - compensated > 0:
                 summary += f"📦 *{deleted_count - compensated}* رقم لم يُباع (لا يحتاج تعويض)."
@@ -3085,13 +2633,12 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
 
         if data.startswith("os:account_info:") and is_own:
             _phone_info = data[len("os:account_info:"):]
-            pass  # تم الرد مسبقاً في handle_callback
+            await q.answer()
             try:
                 with db_conn() as _ci:
                     _row_info = _ci.execute(
                         "SELECT phone_number, session_string, twofa_password, added_at, "
-                        "last_authorized, last_device_count, ever_sold, assigned_to, "
-                        "raksh_only, contributor_share_percent "
+                        "last_authorized, last_device_count, ever_sold, assigned_to "
                         "FROM number_stock WHERE phone_number=%s", (_phone_info,)
                     ).fetchone()
                 if not _row_info:
@@ -3099,26 +2646,12 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
                     return
                 _devices_info = _row_info["last_device_count"] or "؟"
                 _auth_info    = "✅ نشطة" if _row_info["last_authorized"] else "❌ منتهية"
-                if _row_info["ever_sold"]:
-                    _sold_info = "🟢 مباع"
-                    _status_marker = "🟢"
-                elif _row_info["raksh_only"]:
-                    _share_value = _row_info["contributor_share_percent"]
-                    _share = int(_share_value if _share_value is not None else 50)
-                    _sold_info = (
-                        "🔵 مشاركة رقم — رشق مجاني لصاحبه بحساباته فقط"
-                        if _share == 0
-                        else f"🔵 مؤجّر للرشق ({_share}٪ للعضو)"
-                    )
-                    _status_marker = "🔵"
-                else:
-                    _sold_info = "✅ غير مباع"
-                    _status_marker = "✅"
+                _sold_info    = "مباع" if _row_info["ever_sold"] else "غير مباع"
                 _pwd_info     = f"`{_row_info['twofa_password']}`" if _row_info["twofa_password"] else "غير محفوظة"
                 _added_info   = format_account_datetime(_row_info["added_at"]) if _row_info["added_at"] else "؟"
                 text_info = (
                     f"📋 *معلومات الحساب*\n\n"
-                    f"📱 {_status_marker} الرقم: `{_phone_info}`\n"
+                    f"📱 الرقم: `{_phone_info}`\n"
                     f"🌍 الدولة: {guess_country(_phone_info)}\n"
                     f"📅 أُضيف: {_added_info}\n"
                     f"🔗 الجلسة: {_auth_info}\n"

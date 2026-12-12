@@ -23,39 +23,19 @@ def record_first_seen(user_id: int) -> None:
 
 
 def partner_ref_status(user_id: int) -> dict:
-    """حالة المستخدم لبوت الإيميلات.
-
-    started / first_seen: هل المستخدم هنا ووقت أول /start (UTC) — None للقدامى.
-    verified: أكمل الاشتراك الإجباري والتحقق داخل هذا البوت.
-    referrer_id / referrer_username: من دعاه هنا (حساب المالك الثاني مثلاً).
-    referrer_credited: هل وصلت مكافأة الإحالة فعلاً للداعي.
-    """
+    """started: هل المستخدم موجود هنا؟ first_seen: وقت أول /start بـ UTC (أو None
+    للمستخدمين القدامى الذين سبقوا هذه الميزة، فيُعدّون غير جدد)."""
     with db_conn() as c:
         row = c.execute(
             "SELECT first_seen_at FROM first_seen WHERE user_id=?", (int(user_id),)
         ).fetchone()
-        u = c.execute(
-            "SELECT verified, invited_by, referral_credited FROM users WHERE user_id=?",
-            (int(user_id),),
+        if row:
+            return {"started": True,
+                    "first_seen": row["first_seen_at"].strftime("%Y-%m-%dT%H:%M:%S+00:00")}
+        old = c.execute(
+            "SELECT 1 AS x FROM users WHERE user_id=?", (int(user_id),)
         ).fetchone()
-        inviter_name = ""
-        inviter_id = int((u or {}).get("invited_by") or 0) if u else 0
-        if inviter_id:
-            iu = c.execute(
-                "SELECT username FROM users WHERE user_id=?", (inviter_id,)
-            ).fetchone()
-            inviter_name = ((iu or {}).get("username") or "") if iu else ""
-    extra = {
-        "verified": bool(u and u["verified"]),
-        "referrer_id": inviter_id or None,
-        "referrer_username": inviter_name or None,
-        "referrer_credited": bool(u and u["referral_credited"]),
-    }
-    if row:
-        return {"started": True,
-                "first_seen": row["first_seen_at"].strftime("%Y-%m-%dT%H:%M:%S+00:00"),
-                **extra}
-    return {"started": bool(u), "first_seen": None, **extra}
+    return {"started": bool(old), "first_seen": None}
 
 
 def get_pool():
@@ -63,21 +43,9 @@ def get_pool():
     if _pool is None:
         with _pool_lock:
             if _pool is None:
-                # البوت المستنسخ ("إنشاء بوت كهذا") يعمل داخل مخطط PostgreSQL خاص به:
-                # search_path يحوي مخططه فقط، فتُنشأ جداوله فارغة ولا يرى بيانات البوت الأصلي.
-                _pool_kwargs = {"connect_timeout": 10}
-                _clone_schema = os.environ.get("BOT_DB_SCHEMA", "").strip()
-                if _clone_schema:
-                    if not re.fullmatch(r"clone_\d+", _clone_schema):
-                        raise RuntimeError("BOT_DB_SCHEMA غير صالح")
-                    _pool_kwargs["options"] = f"-c search_path={_clone_schema}"
-                try:
-                    _pool_max = max(2, int(os.environ.get("BOT_DB_POOL_MAX", "20")))
-                except ValueError:
-                    _pool_max = 20
                 _pool = psycopg2.pool.ThreadedConnectionPool(
-                    1, _pool_max, DATABASE_URL,
-                    **_pool_kwargs
+                    1, 20, DATABASE_URL,
+                    connect_timeout=10
                 )
     return _pool
 
@@ -215,19 +183,6 @@ def init_db():
               verified     INTEGER DEFAULT 0
           )""")
           c.execute("""
-          CREATE TABLE IF NOT EXISTS cloned_bots (
-              id            SERIAL PRIMARY KEY,
-              owner_user_id BIGINT NOT NULL,
-              bot_id        BIGINT NOT NULL UNIQUE,
-              bot_username  TEXT,
-              bot_name      TEXT,
-              token         TEXT NOT NULL,
-              schema_name   TEXT NOT NULL UNIQUE,
-              desired_state TEXT NOT NULL DEFAULT 'running',
-              last_error    TEXT NOT NULL DEFAULT '',
-              created_at    TIMESTAMP NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC')
-          )""")
-          c.execute("""
           CREATE TABLE IF NOT EXISTS first_seen (
               user_id       BIGINT PRIMARY KEY,
               first_seen_at TIMESTAMP NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC')
@@ -255,17 +210,6 @@ def init_db():
                refund_points INTEGER DEFAULT 0,
                refund_jewels NUMERIC(20,6) NOT NULL DEFAULT 0
           )""")
-          c.execute("""
-          CREATE TABLE IF NOT EXISTS order_inspect_snapshots (
-              order_id        BIGINT PRIMARY KEY,
-              order_code      TEXT,
-              order_code_norm TEXT,
-              user_id         BIGINT,
-              data            TEXT NOT NULL,
-              created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
-          )""")
-          c.execute("CREATE INDEX IF NOT EXISTS order_inspect_snapshots_code_idx ON order_inspect_snapshots (order_code_norm)")
-          c.execute("CREATE INDEX IF NOT EXISTS order_inspect_snapshots_time_idx ON order_inspect_snapshots (created_at)")
           c.execute("""
           CREATE TABLE IF NOT EXISTS smm_payment_intents (
               id                  BIGSERIAL PRIMARY KEY,
@@ -359,17 +303,6 @@ def init_db():
           c.execute("""
           CREATE INDEX IF NOT EXISTS mandatory_join_events_user_idx
           ON mandatory_join_events (user_id, joined_second)
-          """)
-          c.execute("""
-          CREATE TABLE IF NOT EXISTS mandatory_channel_joins (
-              id               BIGSERIAL PRIMARY KEY,
-              channel_username TEXT NOT NULL,
-              user_id          BIGINT NOT NULL,
-              joined_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
-          )""")
-          c.execute("""
-          CREATE INDEX IF NOT EXISTS mandatory_channel_joins_chan_idx
-          ON mandatory_channel_joins (channel_username)
           """)
           c.execute("""
           CREATE TABLE IF NOT EXISTS referral_fraud_log (
@@ -532,14 +465,6 @@ def init_db():
            CREATE INDEX IF NOT EXISTS raksh_contributor_earnings_user_idx
            ON raksh_contributor_earnings (contributor_id, created_at DESC)
            """)
-          # خدمات الرشق التي رفض المؤجر استخدام حساباته فيها. الغياب = مسموح.
-          c.execute("""
-           CREATE TABLE IF NOT EXISTS raksh_contributor_service_blocks (
-               contributor_id BIGINT NOT NULL,
-               service_type   TEXT NOT NULL,
-               created_at     TIMESTAMPTZ DEFAULT NOW(),
-               PRIMARY KEY (contributor_id, service_type)
-           )""")
           # ترقية قواعد البيانات القديمة التي أنشأت جداول الرشق قبل إضافة
           # الاستئناف. CREATE TABLE IF NOT EXISTS لا يضيف الأعمدة إلى جدول
           # موجود، لذلك يجب تنفيذ هذه الترقية قبل إنشاء فهارس الاستئناف.
@@ -867,10 +792,7 @@ def init_db():
               "ALTER TABLE channel_funding ADD COLUMN IF NOT EXISTS target_members INTEGER DEFAULT 0",
               "ALTER TABLE channel_funding ADD COLUMN IF NOT EXISTS current_members INTEGER DEFAULT 0",
               "ALTER TABLE channel_funding ADD COLUMN IF NOT EXISTS status TEXT DEFAULT 'active'",
-              "ALTER TABLE channel_funding ADD COLUMN IF NOT EXISTS cost_stars INTEGER NOT NULL DEFAULT 0",
-              "ALTER TABLE channel_funding ADD COLUMN IF NOT EXISTS cost_jewels NUMERIC(20,6) NOT NULL DEFAULT 0",
               "ALTER TABLE mandatory_channels ADD COLUMN IF NOT EXISTS queued INTEGER DEFAULT 0",
-              "ALTER TABLE mandatory_channels ADD COLUMN IF NOT EXISTS owner_adds INTEGER NOT NULL DEFAULT 0",
               "ALTER TABLE prize_exchanges ADD COLUMN IF NOT EXISTS order_code TEXT",
               "ALTER TABLE prize_exchanges ADD COLUMN IF NOT EXISTS owner_seen BOOLEAN DEFAULT FALSE",
               "ALTER TABLE prize_exchanges ADD COLUMN IF NOT EXISTS compensated_at TIMESTAMPTZ",
@@ -892,7 +814,6 @@ def init_db():
               "ALTER TABLE number_stock ADD COLUMN IF NOT EXISTS auto_2fa_enabled BOOLEAN DEFAULT FALSE",
               "ALTER TABLE number_stock ADD COLUMN IF NOT EXISTS twofa_reset_date TIMESTAMPTZ",
               "ALTER TABLE account_buyback_offers ADD COLUMN IF NOT EXISTS twofa_password TEXT DEFAULT ''",
-              "ALTER TABLE account_buyback_offers ADD COLUMN IF NOT EXISTS twofa_reset_date TIMESTAMPTZ",
               "ALTER TABLE number_stock ADD COLUMN IF NOT EXISTS is_solo BOOLEAN DEFAULT FALSE",
               "ALTER TABLE number_stock ADD COLUMN IF NOT EXISTS can_send_code BOOLEAN DEFAULT FALSE",
                "ALTER TABLE number_stock ADD COLUMN IF NOT EXISTS source_type TEXT DEFAULT 'legacy'",
@@ -904,12 +825,22 @@ def init_db():
               "ALTER TABLE number_stock ADD COLUMN IF NOT EXISTS contributor_share_percent INTEGER DEFAULT 50",
                "ALTER TABLE number_stock ADD COLUMN IF NOT EXISTS contributor_method TEXT NOT NULL DEFAULT 'number'",
               "ALTER TABLE number_stock ADD COLUMN IF NOT EXISTS sale_excluded BOOLEAN DEFAULT FALSE",
+              "ALTER TABLE number_stock ADD COLUMN IF NOT EXISTS session_expired_at TIMESTAMPTZ",
+              "ALTER TABLE number_stock ADD COLUMN IF NOT EXISTS session_fail_count INTEGER DEFAULT 0",
+              "ALTER TABLE number_stock ADD COLUMN IF NOT EXISTS session_next_check_at TIMESTAMPTZ",
+              "ALTER TABLE number_stock ADD COLUMN IF NOT EXISTS session_last_checked_at TIMESTAMPTZ",
+              "ALTER TABLE number_stock ADD COLUMN IF NOT EXISTS session_fail_reason TEXT",
               "ALTER TABLE services ADD COLUMN IF NOT EXISTS platform TEXT DEFAULT 'tg'",
               "ALTER TABLE services ADD COLUMN IF NOT EXISTS source_name TEXT",
               "ALTER TABLE users ADD COLUMN IF NOT EXISTS banned INTEGER DEFAULT 0",
               "ALTER TABLE users ADD COLUMN IF NOT EXISTS banned_at TIMESTAMPTZ",
               "ALTER TABLE users ADD COLUMN IF NOT EXISTS ban_reason TEXT",
               "ALTER TABLE channel_join_rewards ADD COLUMN IF NOT EXISTS joined_at TIMESTAMPTZ DEFAULT NOW()",
+              "ALTER TABLE channel_join_rewards ADD COLUMN IF NOT EXISTS reward_jewels NUMERIC(20,6) DEFAULT 0",
+              "ALTER TABLE mandatory_channels ADD COLUMN IF NOT EXISTS join_request INTEGER DEFAULT 0",
+              "CREATE TABLE IF NOT EXISTS channel_join_requests ("
+              "user_id BIGINT NOT NULL, channel_username TEXT NOT NULL, "
+              "requested_at TIMESTAMPTZ DEFAULT NOW(), PRIMARY KEY (user_id, channel_username))",
               "ALTER TABLE mandatory_sub_orders ADD COLUMN IF NOT EXISTS reactivated_count INTEGER DEFAULT 0",
               "ALTER TABLE number_stock ADD COLUMN IF NOT EXISTS referral_only BOOLEAN DEFAULT FALSE",
               # كاش هوية حساب تيليجرام لبحث المالك (يوزر / ID / اسم).
@@ -938,86 +869,10 @@ def init_db():
                "ALTER TABLE raksh_orders ADD COLUMN IF NOT EXISTS refund_points INTEGER NOT NULL DEFAULT 0",
                "ALTER TABLE raksh_orders ADD COLUMN IF NOT EXISTS special_count INTEGER NOT NULL DEFAULT 0",
                "ALTER TABLE raksh_orders ADD COLUMN IF NOT EXISTS result_text TEXT",
-               # عدّادات يومية مستقلة: مجاني / نقاط / نجوم، تبدأ من 1 كل يوم.
-               "CREATE TABLE IF NOT EXISTS raksh_daily_counters ("
-               "day DATE NOT NULL, kind TEXT NOT NULL, "
-               "last_value INTEGER NOT NULL DEFAULT 0, "
-               "PRIMARY KEY (day, kind))",
-               "ALTER TABLE raksh_orders ADD COLUMN IF NOT EXISTS daily_kind TEXT",
-               "ALTER TABLE raksh_orders ADD COLUMN IF NOT EXISTS daily_seq INTEGER",
-               "ALTER TABLE raksh_orders ADD COLUMN IF NOT EXISTS daily_day DATE",
                "CREATE INDEX IF NOT EXISTS raksh_execution_usage_order_idx ON raksh_execution_usage (order_id, phone_number)",
-               "CREATE INDEX IF NOT EXISTS raksh_execution_usage_phone_time_idx ON raksh_execution_usage (phone_number, executed_at DESC)",
-              # جلسات مستقلة (جهاز ثانٍ منفصل) تُنشأ تلقائياً لكل رقم ليستخدمها بوت آخر.
-              "CREATE TABLE IF NOT EXISTS external_bot_sessions ("
-              "id BIGSERIAL PRIMARY KEY, phone_number TEXT NOT NULL UNIQUE, "
-              "source_stock_id BIGINT, session_string TEXT, "
-              "status TEXT NOT NULL DEFAULT 'pending', fail_reason TEXT, "
-              "attempts INTEGER NOT NULL DEFAULT 0, "
-              "created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), ready_at TIMESTAMPTZ, "
-              "delivered INTEGER NOT NULL DEFAULT 0, delivered_at TIMESTAMPTZ)",
-              "CREATE INDEX IF NOT EXISTS external_bot_sessions_status_idx ON external_bot_sessions (status)",
           ]:
               try: c.execute(_alt)
               except Exception: pass
-          # ── انضمامات عبر رابط البوت: أعمدة جديدة ──
-          for _alt2 in (
-              "ALTER TABLE mandatory_channels ADD COLUMN IF NOT EXISTS bot_invite_link TEXT",
-              "ALTER TABLE mandatory_channels ADD COLUMN IF NOT EXISTS activated_at TIMESTAMPTZ",
-          ):
-              try: c.execute(_alt2)
-              except Exception: pass
-          try:
-              _has_via = c.execute(
-                  "SELECT 1 FROM information_schema.columns "
-                  "WHERE table_schema = current_schema() AND table_name='mandatory_channel_joins' AND column_name='via_bot'"
-              ).fetchone()
-              if not _has_via:
-                  c.execute("ALTER TABLE mandatory_channel_joins ADD COLUMN via_bot BOOLEAN NOT NULL DEFAULT FALSE")
-                  # الانضمامات المسجّلة قبل تتبّع الرابط: تُعدّ عبر البوت إن كان المنضم مستخدماً للبوت (تقدير لمرة واحدة)
-                  c.execute(
-                      "UPDATE mandatory_channel_joins j SET via_bot=TRUE "
-                      "WHERE EXISTS (SELECT 1 FROM users u WHERE u.user_id=j.user_id)"
-                  )
-          except Exception as _via_err:
-              logger.warning(f"mandatory joins via_bot migration: {_via_err}")
-          # ── عدّاد انضمامات القنوات الإجبارية: رصيد ما قبل التحديث (يُحسب مرة واحدة) ──
-          try:
-              _has_base = c.execute(
-                  "SELECT 1 FROM information_schema.columns "
-                  "WHERE table_schema = current_schema() AND table_name='mandatory_channels' AND column_name='joins_baseline'"
-              ).fetchone()
-              if not _has_base:
-                  c.execute("ALTER TABLE mandatory_channels ADD COLUMN joins_baseline BIGINT NOT NULL DEFAULT 0")
-                  # تقدير من السجلات القديمة: أكبر قيمة بين أحداث الانضمام المسجّلة قبل أول
-                  # انضمام جديد، وعدّاد التمويل بعد طرح الانضمامات الجديدة (حتى لا تتكرر).
-                  c.execute(
-                      """
-                      UPDATE mandatory_channels mc SET joins_baseline = GREATEST(
-                          COALESCE((
-                              SELECT COUNT(*) FROM mandatory_join_events e
-                              WHERE LOWER(e.channel_username) = LOWER(mc.channel_username)
-                                AND e.created_at < COALESCE((
-                                    SELECT MIN(j.joined_at) FROM mandatory_channel_joins j
-                                    WHERE LOWER(j.channel_username) = LOWER(mc.channel_username)
-                                ), 'infinity'::timestamptz)
-                          ), 0),
-                          GREATEST(0,
-                              COALESCE((
-                                  SELECT SUM(f.current_members) FROM channel_funding f
-                                  WHERE LOWER(f.channel_username) = LOWER(mc.channel_username)
-                                    AND COALESCE(f.status,'') <> 'refunded'
-                              ), 0)
-                              - COALESCE((
-                                  SELECT COUNT(*) FROM mandatory_channel_joins j2
-                                  WHERE LOWER(j2.channel_username) = LOWER(mc.channel_username)
-                              ), 0)
-                          )
-                      )
-                      """
-                  )
-          except Exception as _base_err:
-              logger.warning(f"mandatory joins baseline migration: {_base_err}")
           # ── مصدر الجواهر: الجواهر المحصّلة عبر الإحالة وحدها تصلح لاستبدال الجوائز المخصصة ──
           try:
               c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_jewels NUMERIC(20,6) NOT NULL DEFAULT 0")
@@ -1466,12 +1321,6 @@ def init_db():
       try:
           with db_conn() as c:
               c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_points_blocked INTEGER DEFAULT 0")
-      except Exception:
-          pass
-      try:
-          with db_conn() as c:
-              # إحالة مرفوضة نهائياً لأن المدعو دخل بلا يوزر؛ لا تُحتسب حتى لو أضاف يوزراً لاحقاً.
-              c.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_rejected INTEGER DEFAULT 0")
       except Exception:
           pass
       try:

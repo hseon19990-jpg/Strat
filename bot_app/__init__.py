@@ -15,16 +15,14 @@ _SECTION_NAMES = (
     "users",
     "wheel",
     "accounts",
+    "session_health",
     "referrals",
     "security",
-    "login_assist",
     "number_admin",
     "buyback",
     "tg_numbers",
     "services",
     "legendary_comment",
-    "ai_help",
-    "clone_bot",
     "ui",
     "onboarding",
     "messages",
@@ -33,18 +31,13 @@ _SECTION_NAMES = (
     "callback_groups_03",
     "callback_groups_04",
     "order_inspect",
-    "owner_details",
-    "payment_audit",
-    "orders_view",
-    "gift_profit",
-    "channel_feed",
     "callbacks",
     "smm_payments",
     "payments",
     "reaction_operations",
     "funding",
     "funding_boost",
-    "external_bot_link",
+    "join_rewards",
     "application",
 )
 
@@ -65,8 +58,3 @@ for _section in _sections:
 globals().update(_namespace)
 
 __all__ = [key for key in _namespace if not key.startswith("_")]
-
-# حماية الحسابات المؤجّرة من أي طرد (يعترض طلبات Telethon عند نقطة واحدة).
-from . import rental_guard as _rental_guard
-
-_rental_guard.install()

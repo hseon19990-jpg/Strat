@@ -4,18 +4,10 @@ This section is loaded with the shared compatibility namespace so existing
 handlers can continue to call each other while the code stays separated by
 domain.
 """
-from .emailbot_topup import ebtopup_pre_checkout, ebtopup_successful_payment
 from .referrals import run_referral_tasks_job
 from .users import award_weekly_top_referrers_job
 from .reaction_operations import run_reaction_ops_job
-from .roulette_watch import cmd_roulette, handle_roulette_callback, run_roulette_watch_job
-from .roulette_fast import run_roulette_fast_keeper
 from .funding_boost import run_funding_boost_job
-from .external_bot_link import run_external_bot_link_job, EXTERNAL_LINK_INTERVAL_SECONDS
-from .clone_bot import clone_is_child, clone_supervisor_start
-from .owner_details import run_daily_report_job, run_owner_alerts_job
-from .member_audit import ma_monitor_job
-from .channel_feed import run_channel_feed_job
 from .raksh_system.common import cleanup_expired_raksh_channel_memberships
 from .storage_cleanup import cleanup_transient_storage_job
 from types import SimpleNamespace
@@ -89,14 +81,11 @@ async def sync_raksh_bot_commands(bot) -> None:
                 BotCommand("refund_mandatory", "🔁 استرجاع تمويلات الاشتراك الإجباري"),
                 BotCommand("testai", "🧪 اختبار مفاتيح AI"),
                 BotCommand("raksh", f"🔥 {label}"),
-                BotCommand("raksh_accounts", "📊 تشخيص حسابات الرشق"),
-                BotCommand("roulette", "🎰 لوحة الروليت"),
             ],
             scope=BotCommandScopeChat(chat_id=OWNER_ID),
         )
 
 # ─── استيراد نظام الرشق الجديد من داخل حزمة bot_app ────────────────────────
-from .session_rotation import cmd_raksh_accounts
 from .raksh_system import (
     cmd_raksh,
     handle_raksh_callback,
@@ -109,9 +98,7 @@ from .raksh_system import (
 async def pre_checkout_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """يوجّه استعلام الدفع إلى معالجه حسب نوع الفاتورة."""
     payload = update.pre_checkout_query.invoice_payload or ""
-    if payload.startswith("ebtopup_stars:"):
-        await ebtopup_pre_checkout(update, context)
-    elif payload.startswith("raksh_stars:"):
+    if payload.startswith("raksh_stars:"):
         await raksh_pre_checkout(update, context)
     elif payload.startswith("tgnum_stars:"):
         await tgnum_pre_checkout(update, context)
@@ -123,34 +110,15 @@ async def pre_checkout_router(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 async def successful_payment_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """يوجّه إشعار الدفع الناجح إلى معالجه حسب نوع الفاتورة."""
-    payment = update.message.successful_payment
-    payload = payment.invoice_payload or ""
-    try:
-        if payload.startswith("ebtopup_stars:"):
-            await ebtopup_successful_payment(update, context)
-        elif payload.startswith("raksh_stars:"):
-            await raksh_successful_payment(update, context)
-        elif payload.startswith("tgnum_stars:"):
-            await tgnum_successful_payment(update, context)
-        elif payload.startswith("wheel_stars:"):
-            await wheel_successful_payment(update, context)
-        else:
-            await successful_payment(update, context)
-    except Exception:
-        logger.exception("فشلت معالجة دفعة نجوم ناجحة: %s", payment.telegram_payment_charge_id)
-        try:
-            await _notify_owner_manual_star_purchase(
-                context,
-                "🚨 فشلت معالجة دفعة نجوم ناجحة وقد لا يكون العضو استلم ما دفع لأجله.\n"
-                f"المستخدم: {update.effective_user.id}\n"
-                f"المبلغ: {payment.total_amount} نجمة\n"
-                f"النوع: {payload.split(':', 1)[0]}\n"
-                f"رقم العملية: {payment.telegram_payment_charge_id}\n"
-                "افحصها من: الإعدادات ← تدقيق دفعات النجوم.",
-            )
-        except Exception:
-            logger.exception("تعذر إشعار المالك بفشل معالجة الدفعة")
-        raise
+    payload = update.message.successful_payment.invoice_payload or ""
+    if payload.startswith("raksh_stars:"):
+        await raksh_successful_payment(update, context)
+    elif payload.startswith("tgnum_stars:"):
+        await tgnum_successful_payment(update, context)
+    elif payload.startswith("wheel_stars:"):
+        await wheel_successful_payment(update, context)
+    else:
+        await successful_payment(update, context)
 
 
 async def cmd_set_button_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -207,12 +175,6 @@ def main():
 
     start_health_server()
     init_db()
-    if not clone_is_child():
-        # يعيد تشغيل البوتات المستنسخة «العاملة» بعد كل نشر، ويراقبها (آمن عند التكرار).
-        try:
-            clone_supervisor_start()
-        except Exception:
-            logger.exception("⚠️ تعذّر تشغيل مشرف البوتات المستنسخة")
     try:
         from .users import get_setting
         _shared.load_button_custom_emoji_ids(get_setting(_shared.BUTTON_CUSTOM_EMOJI_SETTING_KEY))
@@ -261,27 +223,11 @@ def main():
         .build()
     )
 
-    # الجروبات: البوت لا يرد على أي رسالة/أمر فيها (يرسل فقط الطلبات وفائزي العجلة).
-    # رسائل النظام (انضمام/مغادرة) تمر ليحذفها معالج delete_group_service_messages.
-    async def _ignore_group_chatter(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        from telegram.ext import ApplicationHandlerStop
-        raise ApplicationHandlerStop
-
-    app.add_handler(
-        MessageHandler(filters.ChatType.GROUPS & ~filters.StatusUpdate.ALL, _ignore_group_chatter),
-        group=-1,
-    )
-    # بوابة الصيانة العامة: تعمل قبل كل المعالجات الأخرى (مجموعة -2) فلا يصل
-    # أي عضو لأي ميزة أثناء الصيانة، بما فيها قائمة الرشق والأوامر والرفع.
-    from telegram.ext import TypeHandler
-    from .maintenance_gate import maintenance_gate
-    app.add_handler(TypeHandler(Update, maintenance_gate), group=-2)
     app.add_handler(CommandHandler("start",     cmd_start))
     app.add_handler(CommandHandler("setbuttonemoji", cmd_set_button_emoji))
     app.add_handler(CommandHandler("admin",     cmd_admin))
     app.add_handler(CommandHandler("addpoints", cmd_addpoints))
     app.add_handler(CommandHandler("grant_ref", cmd_grant_ref))
-    app.add_handler(CommandHandler("rolet_link", cmd_rolet_link))
     app.add_handler(CommandHandler("broadcast",           cmd_broadcast))
     app.add_handler(CommandHandler("status",              cmd_status_order))
     app.add_handler(CommandHandler("compensate_partial",  cmd_compensate_partial))
@@ -303,9 +249,6 @@ def main():
     # 🔥 نظام الرشق الجديد (RAKSH SYSTEM)
     # ════════════════════════════════════════════════════════════
     app.add_handler(CommandHandler("raksh", cmd_raksh))
-    app.add_handler(CommandHandler("roulette", cmd_roulette))
-    app.add_handler(CallbackQueryHandler(handle_roulette_callback, pattern=r"^roulette:"))
-    app.add_handler(CommandHandler("raksh_accounts", cmd_raksh_accounts))
     # لا تلتقط أزرار البوت العامة؛ هذا المعالج مخصص لـ Raksh فقط.
     # بدون pattern كان يطابق كل CallbackQuery ويمنع handle_callback من العمل.
     app.add_handler(
@@ -389,6 +332,7 @@ def main():
         handle_unsupported_message
     ))
     app.add_handler(ChatMemberHandler(handle_member_leave, ChatMemberHandler.CHAT_MEMBER))
+    app.add_handler(ChatJoinRequestHandler(handle_channel_join_request))
     app.add_handler(ChatMemberHandler(handle_bot_removed_from_channel, ChatMemberHandler.MY_CHAT_MEMBER))
     if ADMIN_GROUP_ID:
         app.add_handler(MessageHandler(
@@ -486,7 +430,6 @@ def main():
                                 BotCommand("refund_mandatory", "🔁 استرجاع تمويلات الاشتراك الإجباري"),
                                 BotCommand("testai",             "🧪 اختبار مفاتيح AI"),
                                 BotCommand("raksh",              f"🔥 {get_raksh_accounts_label()}"),
-                                BotCommand("roulette",           "🎰 لوحة الروليت"),
                             ],
                             scope=BotCommandScopeChat(chat_id=OWNER_ID)
                         )
@@ -613,20 +556,8 @@ def main():
         app.job_queue.run_repeating(award_weekly_top_referrers_job, interval=3600, first=180)
         logger.info("🏅 تم تفعيل صرف جوائز الأكثر دعوة الأسبوعي")
         app.job_queue.run_repeating(run_reaction_ops_job, interval=30, first=45)
-        app.job_queue.run_repeating(run_roulette_watch_job, interval=20, first=60)
-        app.job_queue.run_repeating(run_roulette_fast_keeper, interval=30, first=25)  # الروليت السريع: مجمّع اتصالات + مراقبة لحظية
         # دعم القنوات الممولة: حساب واحد ينضم لكل قناة كل 15 ثانية، وكل 10 يتفاعلون.
         app.job_queue.run_repeating(run_funding_boost_job, interval=15, first=30)
-        app.job_queue.run_repeating(
-            run_external_bot_link_job, interval=EXTERNAL_LINK_INTERVAL_SECONDS, first=40
-        )
-        # التقرير اليومي للمالك (23:55 بتوقيت UTC+3 افتراضياً) وتنبيهات الغش/الدعوات بلا يوزر.
-        app.job_queue.run_repeating(run_daily_report_job, interval=300, first=60)
-        app.job_queue.run_repeating(run_owner_alerts_job, interval=1800, first=120)
-        ov_schedule_daily_report(app.job_queue)
-        # النشر التلقائي في القناة الخاصة: كليشة كل ساعة + كود وهمي كل ربع ساعة.
-        app.job_queue.run_repeating(run_channel_feed_job, interval=30, first=45)
-        logger.info("📣 تم تفعيل النشر التلقائي في القناة (فحص كل 30 ثانية)")
         logger.info("⚡ تم تفعيل تنفيذ حملات تفاعلات Telegram كل 30 ثانية")
         # طلبات التفاعل المستمر تحتاج استئنافاً دورياً بعد إعادة نشر Railway.
         # قد يتزامن الإقلاع مع تأخر قاعدة البيانات أو Telegram؛ المحاولة
@@ -659,16 +590,15 @@ def main():
         app.job_queue.run_repeating(compensate_duplicate_sales_job, interval=21600, first=300)
         logger.info("🔁 تم تفعيل فحص البيع المكرر وتعويض المتضررين (كل 6 ساعات)")
         app.job_queue.run_repeating(check_twofa_reset_job, interval=3600, first=60)
-        app.job_queue.run_repeating(ma_monitor_job, interval=300, first=150)
-        logger.info("🔎 تم تفعيل مراقبة حسابات المؤجّرين (كل 5 دقائق)")
         logger.info("🔐 تم تفعيل فحص إكمال إعادة تعيين 2FA (كل ساعة)")
         app.job_queue.run_repeating(enable_pending_2fa_job, interval=3600, first=120)
         logger.info("🔐 تم تفعيل فحص الحسابات التي تحتاج قراءة/تفعيل 2FA (كل ساعة)")
         app.job_queue.run_repeating(process_buyback_quarantine_job, interval=300, first=60)
-        app.job_queue.run_repeating(process_buyback_twofa_reset_job, interval=3600, first=90)
         logger.info("💰 تم تفعيل فحوص حجر بيع الحسابات (كل 5 دقائق)")
         app.job_queue.run_repeating(_account_fixup_job, interval=30, first=15)
         logger.info("🔧 تم تفعيل حلقة الإصلاح التلقائي للحسابات (كل 30 ثانية)")
+        app.job_queue.run_repeating(session_health_daily_job, interval=3600, first=150)
+        logger.info("🔎 تم تفعيل إعادة محاولة الجلسات المنتهية كل 24 ساعة (تُحذف بعد 7 محاولات)")
 
     logger.info("🤖 Bot started!")
     app.run_polling(
@@ -677,7 +607,7 @@ def main():
         # retries failures from getMe(), which happens before polling starts.
         timeout=45,
         bootstrap_retries=-1,
-        allowed_updates=["message", "callback_query", "pre_checkout_query", "successful_payment", "chat_member", "my_chat_member"],
+        allowed_updates=["message", "callback_query", "pre_checkout_query", "successful_payment", "chat_member", "my_chat_member", "chat_join_request"],
     )
 
 # ════════════════════════════════════════════════════════════
