@@ -5929,7 +5929,43 @@ async def handle_hex_text_file(update: Update, context: ContextTypes.DEFAULT_TYP
                         "VALUES (%s,%s,'file',FALSE)",
                         (phone, session),
                     )
-            ok_list.append(phone)
+
+            # ── تدوير فوري: جلسة جديدة تماماً يُنشئها البوت، ثم طرد
+            #    الجلسة المرفوعة وكل الجلسات الأخرى، بنفس آلية مسارات
+            #    .session / .json / .zip — حتى لا تبقى جلسة خام صالحة
+            #    للاستخدام من أي مكان آخر بعد الاستيراد.
+            final_session = session
+            rot_ok, rot_res = await _rotate_one_session(phone, session)
+            if rot_ok:
+                final_session = rot_res
+                with db_conn() as _rc:
+                    _rc.execute(
+                        "UPDATE number_stock SET session_string=%s, sessions_reset=TRUE WHERE phone_number=%s",
+                        (final_session, phone),
+                    )
+            try:
+                _kick_cl = TelegramClient(
+                    StringSession(final_session), int(TELEGRAM_API_ID), TELEGRAM_API_HASH
+                )
+                await asyncio.wait_for(_kick_cl.connect(), timeout=20)
+                if await asyncio.wait_for(_kick_cl.is_user_authorized(), timeout=10):
+                    await _kick_cl(ResetAuthorizationsRequest())
+                    try:
+                        _dev = await get_device_count(_kick_cl)
+                        with db_conn() as _si:
+                            _si.execute(
+                                "UPDATE number_stock SET sessions_reset=TRUE, is_solo=%s WHERE phone_number=%s",
+                                (_dev == 1, phone),
+                            )
+                    except Exception:
+                        pass
+                await _kick_cl.disconnect()
+            except Exception as _kick_e:
+                logger.warning(f"⚠️ تعذّر طرد الجلسات الأخرى للرقم {phone} بعد التدوير: {_kick_e}")
+
+            ok_list.append(
+                f"{phone} 🔁" if rot_ok else f"{phone} ⚠️ تدوير: {rot_res}"
+            )
         except asyncio.TimeoutError:
             fail_list.append(f"#{index}: انتهت مهلة الاتصال")
         except Exception as error:
@@ -5955,7 +5991,7 @@ async def handle_hex_text_file(update: Update, context: ContextTypes.DEFAULT_TYP
     ]
     if ok_list:
         result_lines.append("\n✅ *الحسابات المضافة:*")
-        result_lines.extend(f"  • `{phone}`" for phone in ok_list[:30])
+        result_lines.extend(f"  • `{phone.split(' ')[0]}`" for phone in ok_list[:30])
         if len(ok_list) > 30:
             result_lines.append(f"  ... و{len(ok_list) - 30} أخرى")
     if fail_list:
@@ -5964,6 +6000,26 @@ async def handle_hex_text_file(update: Update, context: ContextTypes.DEFAULT_TYP
         if len(fail_list) > 20:
             result_lines.append(f"  ... و{len(fail_list) - 20} أخرى")
     await progress.edit_text("\n".join(result_lines), parse_mode=ParseMode.MARKDOWN)
+
+    # ── رسالة منفصلة لحالة التدوير (جلسة جديدة + طرد الجلسات الأخرى) ──
+    rot_ok_phones = [p for p in ok_list if "🔁" in p]
+    rot_fail_phones = [p for p in ok_list if "⚠️" in p]
+    if rot_ok_phones or rot_fail_phones:
+        rot_lines = ["🔁 *تقرير التدوير*\n"]
+        if rot_ok_phones:
+            rot_lines.append(f"✅ *نجح التدوير ({len(rot_ok_phones)}):*")
+            for entry in rot_ok_phones:
+                phone_clean = entry.split(" ")[0]
+                rot_lines.append(f"  • `{phone_clean}` — جلسة جديدة فقط، والجلسة المرفوعة محذوفة نهائياً")
+        if rot_fail_phones:
+            rot_lines.append(f"\n❌ *فشل التدوير ({len(rot_fail_phones)}):*")
+            for entry in rot_fail_phones:
+                phone_clean = entry.split(" ")[0]
+                reason = entry.split("تدوير: ")[-1] if "تدوير: " in entry else ""
+                rot_lines.append(f"  • `{phone_clean}` — {reason}")
+        await update.effective_message.reply_text(
+            "\n".join(rot_lines), parse_mode=ParseMode.MARKDOWN
+        )
 
 
 SHARE_SESSION_MAX_BYTES = 5 * 1024 * 1024
