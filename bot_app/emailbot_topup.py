@@ -271,35 +271,161 @@ def _ebx_menu_kb():
     ])
 
 
-def _ebx_resolve(query: str) -> list:
-    """يبحث في سجل دفعات النجوم بالآيدي أو اليوزر أو معرّف المعاملة."""
-    q = (query or "").strip()
-    rows = []
+_EBX_COLS = "telegram_payment_id, user_id, stars, kind, refunded, created_at"
+_EBX_USERNAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{3,31}$")
+EBX_TG_PAGES = 30  # حتى 3000 عملية من سجل تيليجرام (100 لكل صفحة)
+
+
+def _ebx_clean_query(text: str) -> str:
+    q = str(text or "").strip().strip("`'\"<>()[]{}،,;؛ ")
+    for prefix in ("https://t.me/", "http://t.me/", "t.me/"):
+        if q.lower().startswith(prefix):
+            q = q[len(prefix):]
+            break
+    return q.strip().split()[0] if q.split() else ""
+
+
+def _ebx_local_by_user(uid: int) -> list:
     with db_conn() as c:
-        if q.startswith("@"):
-            user = c.execute("SELECT user_id FROM users WHERE LOWER(username)=LOWER(%s) LIMIT 1",
-                             (q.lstrip("@"),)).fetchone()
-            if user:
-                rows = c.execute(
-                    "SELECT telegram_payment_id, user_id, stars, kind, refunded, created_at "
-                    "FROM star_income_log WHERE user_id=%s ORDER BY created_at DESC LIMIT %s",
-                    (int(user["user_id"]), EBX_RESULTS_LIMIT)).fetchall()
-        elif q.isdigit() and len(q) <= 12:
-            rows = c.execute(
-                "SELECT telegram_payment_id, user_id, stars, kind, refunded, created_at "
-                "FROM star_income_log WHERE user_id=%s ORDER BY created_at DESC LIMIT %s",
-                (int(q), EBX_RESULTS_LIMIT)).fetchall()
-        else:
-            rows = c.execute(
-                "SELECT telegram_payment_id, user_id, stars, kind, refunded, created_at "
-                "FROM star_income_log WHERE telegram_payment_id=%s LIMIT 1", (q,)).fetchall()
-        return [dict(r) for r in rows]
+        rows = c.execute(
+            f"SELECT {_EBX_COLS} FROM star_income_log WHERE user_id=%s "
+            "ORDER BY created_at DESC LIMIT %s", (int(uid), EBX_RESULTS_LIMIT)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _ebx_local_by_charge(charge_id: str) -> list:
+    with db_conn() as c:
+        rows = c.execute(
+            f"SELECT {_EBX_COLS} FROM star_income_log WHERE telegram_payment_id=%s LIMIT 1",
+            (charge_id,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _ebx_user_id_by_name(name: str):
+    with db_conn() as c:
+        row = c.execute(
+            "SELECT user_id FROM users WHERE LOWER(username)=LOWER(%s) LIMIT 1",
+            (name.lstrip("@"),)).fetchone()
+    return int(row["user_id"]) if row else None
+
+
+def _ebx_tx_to_row(tx):
+    """يحوّل عملية من سجل تيليجرام إلى صف دفعة واردة (أو None إن لم تكن دفعة عضو)."""
+    tid = str(getattr(tx, "id", "") or "")
+    source = getattr(tx, "source", None)
+    user = getattr(source, "user", None) if source is not None else None
+    if not tid or user is None:
+        return None
+    payload = str(getattr(source, "invoice_payload", "") or "")
+    return {
+        "telegram_payment_id": tid,
+        "user_id": int(user.id),
+        "username": (getattr(user, "username", None) or ""),
+        "stars": int(getattr(tx, "amount", 0) or 0),
+        "kind": (payload.split(":", 1)[0][:40] or "telegram"),
+        "refunded": False,
+        "created_at": getattr(tx, "date", None),
+    }
+
+
+async def _ebx_scan_telegram(context, uid=None, name=None, charge=None):
+    """يبحث مباشرة في سجل نجوم البوت لدى تيليجرام (getStarTransactions).
+
+    يعيد (صفوف, ملاحظة_خطأ). هذا يجد الدفعات التي لم تُسجَّل محلياً (القديمة).
+    """
+    found, refunded_ids, note = {}, set(), ""
+    name_l = (name or "").lstrip("@").lower()
+    offset = 0
+    for _ in range(EBX_TG_PAGES):
+        try:
+            res = await context.bot.get_star_transactions(offset=offset, limit=100)
+        except Exception as exc:
+            note = f"تعذر قراءة سجل تيليجرام: {str(exc)[:150]}"
+            logger.warning("get_star_transactions failed: %s", exc)
+            break
+        txs = list(getattr(res, "transactions", None) or [])
+        if not txs:
+            break
+        for tx in txs:
+            tid = str(getattr(tx, "id", "") or "")
+            receiver = getattr(tx, "receiver", None)
+            if getattr(tx, "source", None) is None and getattr(
+                    receiver, "user", None) is not None:
+                refunded_ids.add(tid)  # عملية استرجاع بنفس رقم المعاملة الأصلية
+                continue
+            row = _ebx_tx_to_row(tx)
+            if not row:
+                continue
+            hit = (
+                (uid is not None and row["user_id"] == uid)
+                or (name_l and row["username"].lower() == name_l)
+                or (charge and tid == charge)
+            )
+            if hit and tid not in found:
+                found[tid] = row
+        if charge and charge in found:
+            break
+        offset += len(txs)
+        if len(txs) < 100:
+            break
+    for tid in refunded_ids:
+        if tid in found:
+            found[tid]["refunded"] = True
+    return list(found.values()), note
+
+
+async def _ebx_resolve(context, text: str):
+    """يبحث بالآيدي أو اليوزر (مع @ أو بدونه) أو معرّف المعاملة. يعيد (صفوف, ملاحظة)."""
+    try:
+        from .owner_details import od_ensure_tables
+        await asyncio.to_thread(od_ensure_tables)
+    except Exception:
+        logger.exception("تعذر تجهيز جدول سجل النجوم")
+    q = _ebx_clean_query(text)
+    if not q:
+        return [], "أرسل آيدي العضو أو يوزره أو معرّف المعاملة."
+
+    uid = name = charge = None
+    local = []
+    exact_local = False
+    if q.isdigit() and len(q) <= 12:
+        uid = int(q)
+        local = await asyncio.to_thread(_ebx_local_by_user, uid)
+    elif q.startswith("@"):
+        name = q.lstrip("@")
+        uid = await asyncio.to_thread(_ebx_user_id_by_name, name)
+        if uid:
+            local = await asyncio.to_thread(_ebx_local_by_user, uid)
+    else:
+        local = await asyncio.to_thread(_ebx_local_by_charge, q)
+        exact_local = bool(local)
+        if not local:
+            charge = q
+            if _EBX_USERNAME_RE.match(q):
+                name = q
+                uid = await asyncio.to_thread(_ebx_user_id_by_name, q)
+                if uid:
+                    local = await asyncio.to_thread(_ebx_local_by_user, uid)
+
+    remote, note = [], ""
+    if not exact_local:
+        remote, note = await _ebx_scan_telegram(context, uid=uid, name=name, charge=charge)
+
+    merged = {r["telegram_payment_id"]: r for r in remote}
+    for r in local:
+        tid = str(r["telegram_payment_id"])
+        old = merged.get(tid) or {}
+        r = dict(r)
+        r["refunded"] = bool(r.get("refunded") or old.get("refunded"))
+        merged[tid] = r
+    rows = sorted(merged.values(), key=lambda r: str(r.get("created_at") or ""), reverse=True)
+    return rows[:EBX_RESULTS_LIMIT], note
 
 
 def _ebx_label(row: dict) -> str:
     when = str(row.get("created_at") or "")[:16]
     mark = "↩️" if row.get("refunded") else "⭐"
-    return f"{mark} {row['stars']} · {row.get('kind') or '-'} · {when}"
+    return f"{mark} {row['stars']} · {row.get('user_id') or '-'} · {when}"
 
 
 async def handle_ebx_callback(update, context, q, data, user, is_own) -> bool:
@@ -410,7 +536,7 @@ async def _ebx_callback_impl(update, context, q, data) -> bool:
         if not row:
             await q.answer("انتهت الجلسة، ابحث من جديد.", show_alert=True)
             return True
-        ok, msg = await ebx_refund_payment(context, str(row["telegram_payment_id"]))
+        ok, msg = await ebx_refund_payment(context, str(row["telegram_payment_id"]), hint=row)
         if ok:
             row["refunded"] = True
         await q.edit_message_text(
@@ -422,12 +548,18 @@ async def _ebx_callback_impl(update, context, q, data) -> bool:
 
 async def _ebx_show_results(sender, context):
     results = context.user_data.get("ebx_results") or []
+    note = context.user_data.get("ebx_note") or ""
     if not results:
-        await sender("📭 لا توجد دفعات مطابقة.", reply_markup=_ebx_menu_kb())
+        msg = "📭 لم أجد دفعة مطابقة، لا في سجل البوت ولا في سجل نجوم تيليجرام."
+        if note:
+            msg += f"\n\nℹ️ {note}"
+        msg += "\n\nتأكد من الآيدي/اليوزر/معرّف المعاملة وأعد المحاولة."
+        await sender(msg, reply_markup=_ebx_menu_kb())
         return
     rows = [[InlineKeyboardButton(_ebx_label(r), callback_data=f"ebx:p:{i}")] for i, r in enumerate(results)]
     rows.append([InlineKeyboardButton("🔙 رجوع", callback_data="ebx:menu")])
-    await sender("اختر الدفعة:", reply_markup=InlineKeyboardMarkup(rows))
+    text = "اختر الدفعة:" + (f"\n\nℹ️ {note}" if note else "")
+    await sender(text, reply_markup=InlineKeyboardMarkup(rows))
 
 
 async def handle_ebx_text(update, context, text: str, state: str) -> bool:
@@ -448,12 +580,15 @@ async def _ebx_text_impl(update, context, text: str, state: str) -> bool:
     if state == "os_ebx_search":
         context.user_data["state"] = "main_menu"
         try:
-            results = await asyncio.to_thread(_ebx_resolve, text)
-        except Exception:
+            results, note = await _ebx_resolve(context, text)
+        except Exception as exc:
             logger.exception("فشل البحث عن دفعة نجوم")
-            await update.message.reply_text("⚠️ تعذر البحث الآن.", reply_markup=_ebx_menu_kb())
+            await update.message.reply_text(
+                f"⚠️ تعذر البحث الآن: {type(exc).__name__}: {str(exc)[:200]}",
+                reply_markup=_ebx_menu_kb())
             return True
         context.user_data["ebx_results"] = results
+        context.user_data["ebx_note"] = note
         await _ebx_show_results(update.message.reply_text, context)
         return True
     if state == "os_ebx_key":
@@ -474,33 +609,62 @@ async def _ebx_text_impl(update, context, text: str, state: str) -> bool:
     return False
 
 
-async def ebx_refund_payment(context, charge_id: str):
-    """يسترجع دفعة نجوم كاملة. يعيد (نجح، رسالة للمالك)."""
+async def ebx_refund_payment(context, charge_id: str, hint: dict | None = None):
+    """يسترجع دفعة نجوم كاملة. يعيد (نجح، رسالة للمالك).
+
+    يعمل حتى لو كانت الدفعة غير مسجَّلة محلياً (دفعة قديمة): نأخذ بياناتها من
+    نتيجة البحث في سجل تيليجرام (hint) ثم نسجّلها كمستردة.
+    """
     ensure_eb_topup_table()
+    try:
+        from .owner_details import od_ensure_tables
+        od_ensure_tables()
+    except Exception:
+        logger.exception("تعذر تجهيز جدول سجل النجوم")
     with db_conn() as c:
         row = c.execute(
             "SELECT user_id, stars, kind, refunded FROM star_income_log WHERE telegram_payment_id=%s",
             (charge_id,)).fetchone()
+    row = dict(row) if row else (dict(hint) if hint else None)
     if not row:
         return False, "⚠️ الدفعة غير موجودة في السجل."
-    if row["refunded"]:
+    if row.get("refunded"):
         return False, "ℹ️ هذه الدفعة مستردة من قبل."
-    uid, stars, kind = int(row["user_id"]), int(row["stars"]), row["kind"]
+    if not row.get("user_id"):
+        return False, "⚠️ لا يوجد آيدي عضو لهذه الدفعة، لا يمكن استرجاعها."
+    uid, stars, kind = int(row["user_id"]), int(row.get("stars") or 0), row.get("kind")
+
+    def _save_refunded():
+        with db_conn() as c:
+            c.execute(
+                "INSERT INTO star_income_log (telegram_payment_id,user_id,stars,kind,refunded) "
+                "VALUES (%s,%s,%s,%s,TRUE) ON CONFLICT (telegram_payment_id) "
+                "DO UPDATE SET refunded=TRUE", (charge_id, uid, stars, kind))
+
     try:
         await context.bot.refund_star_payment(user_id=uid, telegram_payment_charge_id=charge_id)
     except Exception as exc:
+        err = str(exc)
         logger.exception("فشل استرجاع نجوم %s", charge_id)
-        return False, f"❌ رفض تيليجرام الاسترجاع: {_html.escape(str(exc)[:200])}"
+        if "ALREADY_REFUNDED" in err.upper().replace(" ", "_"):
+            try:
+                await asyncio.to_thread(_save_refunded)
+            except Exception:
+                logger.exception("تعذر وسم الدفعة مستردة")
+            return False, "ℹ️ تيليجرام يؤكد أن هذه الدفعة استُرجعت سابقاً، وتم تحديث السجل."
+        return False, f"❌ رفض تيليجرام الاسترجاع: {_html.escape(err[:200])}"
     try:
-        from .owner_details import mark_star_income_refunded
-        mark_star_income_refunded(charge_id)
+        await asyncio.to_thread(_save_refunded)
     except Exception:
         logger.exception("تعذر وسم الدفعة مستردة")
     if kind == "ebtopup_stars":
-        with db_conn() as c:
-            c.execute(
-                "UPDATE emailbot_topups SET refunded=TRUE, claimed=TRUE, refund_acked=FALSE "
-                "WHERE charge_id=%s", (charge_id,))
+        try:
+            with db_conn() as c:
+                c.execute(
+                    "UPDATE emailbot_topups SET refunded=TRUE, claimed=TRUE, refund_acked=FALSE "
+                    "WHERE charge_id=%s", (charge_id,))
+        except Exception:
+            logger.exception("تعذر تحديث جدول شحن بوت الإيميلات")
     try:
         await context.bot.send_message(uid, f"↩️ تم استرجاع {stars} نجمة إلى حسابك في تيليجرام.")
     except Exception:

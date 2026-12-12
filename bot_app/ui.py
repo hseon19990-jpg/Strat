@@ -375,6 +375,9 @@ def main_menu_kb(
     _place_currency_exchange_button(rows)
     if is_owner or is_tgnum_visible():
         _ensure_tgnum_button(rows, "main", "tgnum:start", "📲 أرقام تلي كل دول العالم")
+    if is_owner:
+        # أزرار المالك الثابتة: تُعرض دائماً حتى لو لم تكن مسجلة في قاعدة بيانات الأزرار.
+        rows.insert(0, [InlineKeyboardButton("📊 زر التفاصيل", callback_data="od:menu")])
     if is_supervisor_user:
         rows.append([InlineKeyboardButton("🛡 لوحة المشرف", callback_data="sv:panel")])
     if is_number_admin_user:
@@ -1172,6 +1175,10 @@ def _owner_settings_groups_markup():
         if counts.get(key)
     ]
     rows = [buttons[index:index + 2] for index in range(0, len(buttons), 2)]
+    rows.insert(0, [
+        InlineKeyboardButton("📊 زر التفاصيل", callback_data="od:menu"),
+        InlineKeyboardButton("⭐ استرجاع النجوم", callback_data="ebx:menu"),
+    ])
     rows.append([InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="main_menu")])
     return InlineKeyboardMarkup(rows)
 
