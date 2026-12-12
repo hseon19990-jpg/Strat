@@ -41,7 +41,20 @@ _SECTION_NAMES = (
     "application",
 )
 
-_sections = [import_module(f".{name}", __name__) for name in _SECTION_NAMES]
+# وحدات اختيارية: إن لم يوجد ملفها في المستودع يُتجاوز بدل أن يتعطل الإقلاع.
+_OPTIONAL_SECTIONS = {"join_rewards"}
+
+
+def _load_section(name):
+    try:
+        return import_module(f".{name}", __name__)
+    except ModuleNotFoundError as exc:
+        if name in _OPTIONAL_SECTIONS and exc.name == f"{__name__}.{name}":
+            return None
+        raise
+
+
+_sections = [m for m in (_load_section(n) for n in _SECTION_NAMES) if m is not None]
 _namespace = {}
 for _section in _sections:
     _namespace.update(
