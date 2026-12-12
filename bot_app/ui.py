@@ -285,7 +285,7 @@ MAIN_MENU_GROUPS = {
 
 # أزرار انتقلت من الشاشة الأولى إلى داخل زر «⭐ تجميع نقاط» (قائمة collect_points).
 COLLECT_POINTS_MAIN_ACTIONS = (
-    "referral", "buyback:start", "contributor_accounts", "daily_gift",
+    "buyback:start", "contributor_accounts", "daily_gift",
 )
 
 
@@ -344,7 +344,12 @@ def main_menu_kb(
     # الأزرار المجمّعة تُخفى من الشاشة الأولى ويظهر بدلها زر واحد لكل مجموعة.
     top_items = []
     present_groups = []
+    referral_items = []
     for item in menu_items:
+        if item["action_value"] == "referral":
+            # زر «رابط دعوة» يُعرض في رأس القائمة الرئيسية.
+            referral_items.append(item)
+            continue
         group_key = _group_of_action(item["action_value"])
         if group_key is None:
             top_items.append(item)
@@ -387,6 +392,8 @@ def main_menu_kb(
                 callback_data="na:panel",
             )
         ])
+    if referral_items:
+        rows[0:0] = build_kb_rows(referral_items[:1])
     return InlineKeyboardMarkup(rows)
 
 def _render_service_list():
