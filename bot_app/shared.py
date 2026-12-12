@@ -30,7 +30,7 @@ from telegram import (
 from telegram.ext import (
     ApplicationBuilder, CommandHandler, MessageHandler,
     CallbackQueryHandler, PreCheckoutQueryHandler,
-    ChatMemberHandler, ContextTypes, filters
+    ChatMemberHandler, ChatJoinRequestHandler, ContextTypes, filters
 )
 from telegram.constants import ParseMode
 from telegram.error import NetworkError, TimedOut, RetryAfter, Conflict
