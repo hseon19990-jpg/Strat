@@ -19,6 +19,7 @@ CHEAPSESS_MAX_QTY = 100
 CHEAPSESS_KINDS = {
     "no2fa": ("🔓 جلسات بدون 2FA", "cheapsess_price_no2fa", 7, "n"),
     "2fa": ("🔐 جلسات مع 2FA (تم تفعيل التحقق بخطوتين)", "cheapsess_price_2fa", 4, "t"),
+    "ready": ("📱 رقم تليجرام جاهز", "cheapsess_price_ready", 15, "r"),
 }
 _CHEAPSESS_CODE_TO_KIND = {v[3]: k for k, v in CHEAPSESS_KINDS.items()}
 
