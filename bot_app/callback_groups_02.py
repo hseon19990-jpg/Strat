@@ -2455,6 +2455,7 @@ async def _handle_callback_group_02(update, context, q, data, user, is_own, is_s
                 parse_mode=ParseMode.MARKDOWN,
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("🔑 تسجيل دخول رقم جديد (تلقائي بالكامل)", callback_data="os:login_number")],
+                    [InlineKeyboardButton("🆕 إنشاء جلسة جديدة بدون 2FA (من ملف جلسة)", callback_data="os:new_session_no2fa")],
                     [InlineKeyboardButton("📋 قائمة الأرقام ومعلوماتها", callback_data="os:list_numbers")],
                     [InlineKeyboardButton("🔍 فحص تلقائي ورفع الجاهزة للبيع", callback_data="os:scan_all_numbers")],
                     [InlineKeyboardButton("📊 فحص الحسابات جميعاً (إحصاء + نقل الميتة للمهملات)", callback_data="os:full_audit")],

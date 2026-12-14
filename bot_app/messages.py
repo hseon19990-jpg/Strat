@@ -6198,6 +6198,10 @@ async def handle_json_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.get("state") == "share_session_await_upload":
         await handle_share_session_document(update, context)
         return
+    if context.user_data.get("state") == "os_await_new_session_file":
+        from .new_session import handle_new_session_document
+        await handle_new_session_document(update, context)
+        return
     user = update.effective_user
     if user.id != OWNER_ID:
         return
@@ -6438,6 +6442,10 @@ async def handle_session_file(update: Update, context: ContextTypes.DEFAULT_TYPE
     """
     if context.user_data.get("state") == "share_session_await_upload":
         await handle_share_session_document(update, context)
+        return
+    if context.user_data.get("state") == "os_await_new_session_file":
+        from .new_session import handle_new_session_document
+        await handle_new_session_document(update, context)
         return
     user = update.effective_user
     if user.id != OWNER_ID:
@@ -7294,6 +7302,10 @@ async def handle_zip_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ويستورد كل جلسة تلقائياً مع التحقق وطرد الجلسات الأخرى.
     يُستدعى أيضاً من handle_unsupported_message كـ fallback.
     """
+    if context.user_data.get("state") == "os_await_new_session_file":
+        from .new_session import handle_new_session_document
+        await handle_new_session_document(update, context)
+        return
     user = update.effective_user
     if not user or user.id != OWNER_ID:
         return

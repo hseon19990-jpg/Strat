@@ -3093,6 +3093,11 @@ async def _handle_callback_group_03(update, context, q, data, user, is_own, is_s
                 )
             return
 
+        if data == "os:new_session_no2fa" and is_own:
+            from . import new_session as _new_sess
+            await _new_sess.prompt_new_session(update, context)
+            return
+
         if data == "os:login_number" and is_own:
             if not (TELEGRAM_API_ID and TELEGRAM_API_HASH):
                 await q.edit_message_text(
