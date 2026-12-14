@@ -346,7 +346,7 @@ def _filtered_main_menu_items(is_owner=False):
     if not is_owner and not is_tgnum_visible():
         menu_items = [
             item for item in menu_items
-            if item["action_value"] != "tgnum:start"
+            if item["action_value"] not in {"tgnum:start", "tgnum:cheap"}
         ]
     if not is_owner and not is_starmkt_visible():
         menu_items = [
@@ -423,6 +423,7 @@ def main_menu_kb(
     _place_currency_exchange_button(rows)
     if is_owner or is_tgnum_visible():
         _ensure_tgnum_button(rows, "main", "tgnum:start", "📲 أرقام تلي كل دول العالم")
+        _ensure_tgnum_button(rows, "main", "tgnum:cheap", "أرخص الأرقام والجلسات")
     if is_owner:
         # أزرار المالك الثابتة: تُعرض دائماً حتى لو لم تكن مسجلة في قاعدة بيانات الأزرار.
         rows.insert(0, [InlineKeyboardButton("📊 زر التفاصيل", callback_data="od:menu")])
