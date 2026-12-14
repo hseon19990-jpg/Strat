@@ -114,9 +114,10 @@ async def get_unjoined_mandatory_channels(
     )
 
     async def check_channel(ch):
-        _chat_id = channel_chat_id(ch["channel_username"])
+        _chat_id = channel_check_target(ch)
         if _chat_id is None:
-            # رابط دعوة خاص: لا يمكن فحص العضوية عبر اليوزر، فلا نحبس المستخدم في البوابة للأبد.
+            # رابط خاص بلا معرّف رقمي محفوظ: لا يمكن فحصه، فلا نحبس المستخدم (أعد إضافة القناة مع معرّفها).
+            logger.warning("قناة خاصة بلا chat_id لا يمكن فحصها: %s", ch.get("channel_username"))
             return None
         try:
             # Do not let a slow or invalid channel make /start appear dead.
@@ -158,7 +159,7 @@ async def count_user_for_fundings(user_id: int, context):
         fundings = c.execute(
             """SELECT cf.id, cf.channel_username, cf.funding_type,
                       cf.target_members, cf.current_members, cf.user_id AS owner_id,
-                      mc.id AS mc_id
+                      mc.id AS mc_id, mc.chat_id AS chat_id
                FROM channel_funding cf
                JOIN mandatory_channels mc ON mc.channel_username = cf.channel_username
                WHERE mc.active = 1 AND cf.status = 'active' AND cf.target_members > 0"""
@@ -175,7 +176,7 @@ async def count_user_for_fundings(user_id: int, context):
                 continue
         else:
             try:
-                _fid = channel_chat_id(f['channel_username'])
+                _fid = channel_check_target(f)
                 if _fid is None:
                     continue
                 member = await context.bot.get_chat_member(_fid, user_id)

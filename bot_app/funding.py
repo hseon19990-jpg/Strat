@@ -338,6 +338,17 @@ def channel_chat_id(value: str):
     return "@" + v.lstrip("@")
 
 
+def channel_check_target(row):
+    """هدف فحص الاشتراك لقناة: معرّفها الرقمي إن وُجد (للقنوات الخاصة)، وإلا @user، وإلا None."""
+    try:
+        cid = row.get("chat_id")
+    except AttributeError:
+        cid = None
+    if cid:
+        return int(cid)
+    return channel_chat_id(row.get("channel_username"))
+
+
 def get_mandatory_channel_stats(channel: str) -> dict | None:
     """إحصائيات قناة إجبارية واحدة، أو None إن لم تكن مسجلة ولا لها انضمامات."""
     ch = (channel or "").lstrip("@").strip().lower()

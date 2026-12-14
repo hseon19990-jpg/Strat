@@ -854,6 +854,7 @@ def init_db():
               "ALTER TABLE channel_join_rewards ADD COLUMN IF NOT EXISTS joined_at TIMESTAMPTZ DEFAULT NOW()",
               "ALTER TABLE channel_join_rewards ADD COLUMN IF NOT EXISTS reward_jewels NUMERIC(20,6) DEFAULT 0",
               "ALTER TABLE mandatory_channels ADD COLUMN IF NOT EXISTS join_request INTEGER DEFAULT 0",
+              "ALTER TABLE mandatory_channels ADD COLUMN IF NOT EXISTS chat_id BIGINT",
               "CREATE TABLE IF NOT EXISTS channel_join_requests ("
               "user_id BIGINT NOT NULL, channel_username TEXT NOT NULL, "
               "requested_at TIMESTAMPTZ DEFAULT NOW(), PRIMARY KEY (user_id, channel_username))",

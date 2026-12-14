@@ -5121,6 +5121,31 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not channel:
             await update.message.reply_text("⚠️ أرسل يوزر القناة (مثال: channel أو @channel) أو رابط القناة.")
             return
+        if is_channel_link(channel):
+            # قناة خاصة: لا يمكن فحص الاشتراك بالرابط، نحتاج معرّفها الرقمي.
+            context.user_data["mc_pending_link"] = channel
+            context.user_data["state"] = "os_await_channel_id"
+            await update.message.reply_text(
+                "🔒 هذه قناة خاصة، ولا يمكن التحقق من اشتراك الأعضاء بالرابط فقط.\n\n"
+                "1️⃣ أضف البوت *مشرفاً* في القناة.\n"
+                "2️⃣ ثم *حوّل لي أي رسالة* من القناة هنا، أو أرسل معرّفها الرقمي (مثال: `-1001234567890`).",
+                parse_mode=ParseMode.MARKDOWN)
+            return
+        # لا تُقبل القناة إجبارية إلا بعد التأكد 100% أن البوت مشرف فيها.
+        try:
+            _me = await context.bot.get_chat_member(f"@{channel}", context.bot.id)
+            _is_admin = _me.status in ("administrator", "creator")
+        except Exception as _e:
+            _err = str(_e).lower()
+            _msg = ("⚠️ القناة غير موجودة أو اليوزر خاطئ. تأكد منه وأعد الإرسال."
+                    if ("chat not found" in _err or "invalid" in _err) else
+                    "❌ البوت ليس عضواً/مشرفاً في هذه القناة. أضفه مشرفاً ثم أعد إرسال اليوزر.")
+            await update.message.reply_text(_msg)
+            return
+        if not _is_admin:
+            await update.message.reply_text(
+                f"❌ البوت موجود في {channel_label(channel)} لكنه ليس مشرفاً. ارفعه مشرفاً ثم أعد إرسال اليوزر.")
+            return
         with db_conn() as c:
             c.execute(
                 "INSERT INTO mandatory_channels (channel_username,funding_type,active,owner_adds,activated_at) "
@@ -5131,6 +5156,46 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         await update.message.reply_text(f"✅ تمت إضافة القناة {channel_label(channel)} بنجاح! 🎉 أحسنت.", reply_markup=owner_settings_kb())
         context.user_data["state"] = "main_menu"
+        return
+
+    if is_own and state == "os_await_channel_id":
+        link = context.user_data.get("mc_pending_link") or ""
+        chat_id = None
+        _fo = getattr(update.message, "forward_origin", None)
+        _fchat = getattr(_fo, "chat", None) or getattr(_fo, "sender_chat", None)
+        if _fchat is not None:
+            chat_id = _fchat.id
+        else:
+            _raw = (text or "").strip().replace(" ", "")
+            if re.fullmatch(r"-?\d{6,}", _raw):
+                chat_id = int(_raw)
+                if chat_id > 0:
+                    chat_id = int("-100" + str(chat_id))
+        if not link or chat_id is None:
+            await update.message.reply_text(
+                "⚠️ لم أستطع قراءة المعرّف. حوّل رسالة من القناة، أو أرسل المعرّف الرقمي (مثال: -1001234567890).")
+            return
+        try:
+            _me = await context.bot.get_chat_member(chat_id, context.bot.id)
+            if _me.status not in ("administrator", "creator"):
+                raise ValueError("not admin")
+        except Exception:
+            await update.message.reply_text(
+                "❌ البوت ليس مشرفاً في هذه القناة أو المعرّف خاطئ. أضف البوت مشرفاً ثم حوّل رسالة من القناة مجدداً.")
+            return
+        with db_conn() as c:
+            c.execute(
+                "INSERT INTO mandatory_channels (channel_username,funding_type,active,owner_adds,activated_at,chat_id) "
+                "VALUES (%s,'mandatory',1,1,NOW(),%s) "
+                "ON CONFLICT (channel_username) DO UPDATE SET active=1, funding_type='mandatory', chat_id=EXCLUDED.chat_id, "
+                "owner_adds=COALESCE(mandatory_channels.owner_adds,0)+1, activated_at=NOW()",
+                (link, chat_id)
+            )
+        context.user_data.pop("mc_pending_link", None)
+        context.user_data["state"] = "main_menu"
+        await update.message.reply_text(
+            f"✅ تمت إضافة القناة الخاصة {link}\n🔐 معرّفها: {chat_id}\nسيتم التحقق من الاشتراك فيها فعلياً.",
+            reply_markup=owner_settings_kb())
         return
 
     if is_own and state == "os_await_promo_code_text" and context.user_data.get("owner_flow") == "promo_code":
