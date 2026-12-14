@@ -5,6 +5,7 @@ next_order_code ...) تُحقن فيه عند تحميل الحزمة، كبقي
 """
 
 import math
+import re
 from decimal import Decimal, ROUND_CEILING
 
 FUND_KINDS = ("mandatory", "internal")
@@ -146,7 +147,7 @@ async def ensure_bot_invite_links(context, channels, limit: int = 5):
     result = []
     for i, ch in enumerate(channels or []):
         d = dict(ch)
-        if i < limit and not (d.get("bot_invite_link") or "").strip():
+        if i < limit and not (d.get("bot_invite_link") or "").strip() and not is_channel_link(d.get("channel_username")):
             try:
                 link = await context.bot.create_chat_invite_link(
                     chat_id=f"@{d['channel_username']}", name="bot-gate"
@@ -260,7 +261,7 @@ def format_mandatory_channels_log(data: dict) -> str:
             if _owner_adds:
                 spent += f" (+ إضافة المالك ×{_owner_adds})"
         lines.append(
-            f"• @{md_escape(r['channel_username'])} — {state}\n"
+            f"• {md_escape(channel_label(r['channel_username']))} — {state}\n"
             f"   🤖 عبر البوت: *{int(r.get('joins_bot') or 0):,}* | 🌐 عام: *{int(r.get('joins_all') or 0):,}*"
             f" (المطلوب: {int(r.get('target') or 0):,})\n"
             f"   💸 المصروف: {spent}"
@@ -278,6 +279,63 @@ def parse_channel_username(text: str) -> str:
     t = t.lstrip("@").strip()
     m = _re.fullmatch(r"[A-Za-z0-9_]{3,}", t)
     return m.group(0).lower() if m else ""
+
+
+_CH_USER_RE = re.compile(r"[A-Za-z0-9_]{3,}")
+_CH_LINK_HINT_RE = re.compile(r"(?:https?://|tg://|t\.me/|telegram\.me/|telegram\.dog/)", re.I)
+
+
+def is_channel_link(value: str) -> bool:
+    """هل القيمة المحفوظة رابطاً (دعوة خاصة مثلاً) وليست يوزراً؟"""
+    return bool(_CH_LINK_HINT_RE.search((value or "").strip()))
+
+
+def normalize_channel_input(text: str) -> str:
+    """يحوّل ما أرسله المالك/العضو إلى القيمة التي تُحفظ للقناة.
+
+    - يوزر بدون @ (حروف إنجليزية/أرقام/_ فقط) أو مع @ أو رابط t.me/user العام ← يوزر نظيف بدون @
+      (والعرض يضيف @ مرة واحدة).
+    - رابط دعوة خاص (t.me/+xxxx أو joinchat) ← يُحفظ كرابط كما هو، ولا يُضاف له @ أبداً.
+    """
+    t = (text or "").strip()
+    if not t:
+        return ""
+    if _CH_LINK_HINT_RE.search(t):
+        m = re.search(r"(?:t\.me|telegram\.me|telegram\.dog)/(?!\+|joinchat/|c/)@?([A-Za-z0-9_]{3,})", t, re.I)
+        if m:
+            return m.group(1)
+        link = t.split()[0]
+        if re.match(r"(?:t|telegram)\.(?:me|dog)/", link, re.I):
+            link = "https://" + link
+        return link
+    t = t.lstrip("@").strip()
+    return t if _CH_USER_RE.fullmatch(t) else ""
+
+
+def channel_label(value: str) -> str:
+    """نص العرض: @user لليوزر، والرابط كما هو بدون @ إن كان رابطاً."""
+    v = (value or "").strip()
+    if not v:
+        return ""
+    if is_channel_link(v):
+        return v
+    return "@" + v.lstrip("@")
+
+
+def channel_url(value: str) -> str:
+    """رابط الزر: الرابط نفسه إن كان رابطاً، وإلا https://t.me/user."""
+    v = (value or "").strip()
+    if is_channel_link(v):
+        return v if v.lower().startswith(("http", "tg:")) else "https://" + v
+    return f"https://t.me/{v.lstrip('@')}"
+
+
+def channel_chat_id(value: str):
+    """معرّف الدردشة لاستدعاءات Bot API: @user، أو None لرابط دعوة خاص لا يمكن فحصه عبر اليوزر."""
+    v = (value or "").strip()
+    if not v or is_channel_link(v):
+        return None
+    return "@" + v.lstrip("@")
 
 
 def get_mandatory_channel_stats(channel: str) -> dict | None:

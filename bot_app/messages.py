@@ -5117,7 +5117,10 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if is_own and state == "os_await_channel":
-        channel = text.lstrip("@")
+        channel = normalize_channel_input(text)
+        if not channel:
+            await update.message.reply_text("⚠️ أرسل يوزر القناة (مثال: channel أو @channel) أو رابط القناة.")
+            return
         with db_conn() as c:
             c.execute(
                 "INSERT INTO mandatory_channels (channel_username,funding_type,active,owner_adds,activated_at) "
@@ -5126,7 +5129,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 "owner_adds=COALESCE(mandatory_channels.owner_adds,0)+1, activated_at=NOW()",
                 (channel,)
             )
-        await update.message.reply_text(f"✅ تمت إضافة القناة @{channel} بنجاح! 🎉 أحسنت.", reply_markup=owner_settings_kb())
+        await update.message.reply_text(f"✅ تمت إضافة القناة {channel_label(channel)} بنجاح! 🎉 أحسنت.", reply_markup=owner_settings_kb())
         context.user_data["state"] = "main_menu"
         return
 

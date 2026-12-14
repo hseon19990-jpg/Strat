@@ -44,13 +44,13 @@ async def _handle_callback_group_04(update, context, q, data, user, is_own, is_s
                     tag = " ⏳ قيد الانتظار" if ch["queued"] else ""
                     f = fundings.get(ch["channel_username"])
                     progress = f" — {f['current_members']}/{f['target_members']}" if f else ""
-                    lines.append(f"• @{md_escape(ch['channel_username'])} ({md_escape(ch['funding_type'])}){progress}{tag}")
+                    lines.append(f"• {md_escape(channel_label(ch['channel_username']))} ({md_escape(ch['funding_type'])}){progress}{tag}")
             else:
                 lines = ["📡 لا توجد قنوات مضافة حالياً."]
             rows = []
             for ch in channels:
                 rows.append([InlineKeyboardButton(
-                    f"❌ حذف @{ch['channel_username']}",
+                    f"❌ حذف {channel_label(ch['channel_username'])}",
                     callback_data=f"os_del_ch:{ch['id']}"
                 )])
             rows.append([InlineKeyboardButton("➕ إضافة قناة", callback_data="os_add_ch")])

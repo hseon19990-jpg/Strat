@@ -38,7 +38,7 @@ async def promote_queued_mandatory_channel(context: ContextTypes.DEFAULT_TYPE, a
         await context.bot.send_message(
             nxt["owner_user_id"],
             f"🎉 *أصبحت قناتك الآن ضمن قائمة الاشتراك الإجباري!*\n\n"
-            f"📢 القناة: @{nxt['channel_username']}\n"
+            f"📢 القناة: {channel_label(nxt['channel_username'])}\n"
             f"✅ تحرّر أحد الأماكن العشرة فأصبح دور قناتك، وباتت تظهر الآن لجميع مستخدمي البوت.",
             parse_mode=ParseMode.MARKDOWN
         )
@@ -114,13 +114,17 @@ async def get_unjoined_mandatory_channels(
     )
 
     async def check_channel(ch):
+        _chat_id = channel_chat_id(ch["channel_username"])
+        if _chat_id is None:
+            # رابط دعوة خاص: لا يمكن فحص العضوية عبر اليوزر، فلا نحبس المستخدم في البوابة للأبد.
+            return None
         try:
             # Do not let a slow or invalid channel make /start appear dead.
             # Fail closed: an unverifiable channel remains in the gate.
             async with check_semaphore:
                 member = await asyncio.wait_for(
                     context.bot.get_chat_member(
-                        f"@{ch['channel_username']}",
+                        _chat_id,
                         user_id,
                     ),
                     timeout=8,
@@ -128,7 +132,7 @@ async def get_unjoined_mandatory_channels(
             return ch if member.status in ("left", "kicked", "banned") else None
         except Exception as exc:
             logger.warning(
-                "تعذر التحقق من اشتراك المستخدم %s في @%s: %s",
+                "تعذر التحقق من اشتراك المستخدم %s في %s: %s",
                 user_id,
                 ch.get("channel_username", ""),
                 exc,
@@ -171,7 +175,10 @@ async def count_user_for_fundings(user_id: int, context):
                 continue
         else:
             try:
-                member = await context.bot.get_chat_member(f"@{f['channel_username']}", user_id)
+                _fid = channel_chat_id(f['channel_username'])
+                if _fid is None:
+                    continue
+                member = await context.bot.get_chat_member(_fid, user_id)
                 if member.status in ("left", "kicked", "banned"):
                     continue
             except Exception:
@@ -205,7 +212,7 @@ async def count_user_for_fundings(user_id: int, context):
                     chat_id=f["owner_id"],
                     text=(
                         f"🎉 *اكتمل تمويل قناتك!*\n\n"
-                        f"📢 القناة: @{f['channel_username']}\n"
+                        f"📢 القناة: {channel_label(f['channel_username'])}\n"
                         f"⚙️ النوع: {ft_label}\n"
                         f"👥 العدد المستهدف: {f['target_members']:,} عضو — ✅ تم الوصول!"
                     ),
@@ -221,8 +228,8 @@ def mandatory_join_kb(channels, is_owner=False):
     rows = []
     for ch in page:
         rows.append([InlineKeyboardButton(
-            f"📢 {ch['channel_title'] or ('@' + ch['channel_username'])}",
-            url=(ch.get("bot_invite_link") or "").strip() or f"https://t.me/{ch['channel_username']}"
+            f"📢 {ch['channel_title'] or channel_label(ch['channel_username'])}",
+            url=(ch.get("bot_invite_link") or "").strip() or channel_url(ch['channel_username'])
         )])
     rows.append([InlineKeyboardButton("✅ متابعة بعد الاشتراك", callback_data="check_mandatory_join")])
     if is_owner:

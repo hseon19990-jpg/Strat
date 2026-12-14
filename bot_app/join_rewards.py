@@ -235,14 +235,14 @@ def render_manage_channels():
             f = fundings.get(ch["channel_username"])
             progress = f" — {f['current_members']}/{f['target_members']}" if f else ""
             lines.append(
-                f"• @{md_escape(ch['channel_username'])} ({md_escape(ch['funding_type'])}){progress}{tag}{req}"
+                f"• {md_escape(channel_label(ch['channel_username']))} ({md_escape(ch['funding_type'])}){progress}{tag}{req}"
             )
     else:
         lines = ["📡 لا توجد قنوات مضافة حالياً."]
     rows = []
     for ch in channels:
         row = [InlineKeyboardButton(
-            f"❌ حذف @{ch['channel_username']}", callback_data=f"os_del_ch:{ch['id']}"
+            f"❌ حذف {channel_label(ch['channel_username'])}", callback_data=f"os_del_ch:{ch['id']}"
         )]
         if ch["funding_type"] == "internal":
             on = channel_is_request(ch)
