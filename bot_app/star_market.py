@@ -130,6 +130,11 @@ def starmkt_parse_decimal(value, max_places: int = 6):
     return number
 
 
+def starmkt_dec_str(number) -> str:
+    """نص عشري عادي بلا صيغة علمية (Decimal('1500').normalize() يعطي '1.5E+3')."""
+    return format(Decimal(number).normalize(), "f")
+
+
 def starmkt_parse_stars(value):
     """عدد نجوم صحيح موجب، أو None."""
     raw = str(value or "").translate(_ARABIC_DIGITS).replace(",", "").replace(".", "x").strip()
@@ -180,7 +185,16 @@ def is_starmkt_visible() -> bool:
 
 
 def _starmkt_decimal_setting(key: str, default: Decimal) -> Decimal:
-    value = starmkt_parse_decimal(get_setting(key))
+    raw = get_setting(key)
+    value = starmkt_parse_decimal(raw)
+    if value is None:
+        # قيم محفوظة سابقاً بصيغة علمية مثل 1.5E+3 (كانت تُهمل فيعود السعر الافتراضي)
+        try:
+            candidate = Decimal(str(raw or "").strip())
+            if candidate.is_finite() and candidate > 0:
+                value = candidate
+        except InvalidOperation:
+            value = None
     return value if value is not None else default
 
 
@@ -677,7 +691,7 @@ def _starmkt_admin_view() -> tuple:
         f"🛒 شراء النجوم: كل 100 نجمة = ${(starmkt_buy_usd_per_star() * 100).normalize():f} | "
         f"{starmkt_buy_iqd_per_star().normalize():f} دينار للنجمة | الحد الأدنى {starmkt_buy_min_stars():,} نجمة\n"
         f"💎 سعر TON: {('$' + format(starmkt_buy_ton_price().normalize(), 'f')) if starmkt_buy_ton_price() else 'غير متوفر'} "
-        f"({'يدوي 📌' if starmkt_parse_decimal(get_setting(STARMKT_BUY_TON_PRICE_KEY)) is not None else 'تلقائي 🔄'})\n"
+        f"({'يدوي 📌' if _starmkt_decimal_setting(STARMKT_BUY_TON_PRICE_KEY, Decimal(0)) > 0 else 'تلقائي 🔄'})\n"
         f"📬 العناوين: Binance {'✅' if starmkt_buy_address('bnid') else '❌'} | BEP20 {'✅' if starmkt_buy_address('bep20') else '❌'} | "
         f"TON {'✅' if starmkt_buy_address('ton') else '❌'} | ماستر {'✅' if starmkt_buy_address('master') else '❌'}\n"
         f"🔢 أقصى نجوم بعملية واحدة: <b>{starmkt_max_sell():,}</b>\n"
@@ -801,7 +815,7 @@ async def _starmkt_handle_admin_text(update, context, text: str) -> bool:
         if number is None or number > Decimal("1000000"):
             await message.reply_text("⚠️ أرسل رقماً موجباً صحيحاً، مثال: 0.01", reply_markup=back)
             return True
-        set_setting(key, str(number.normalize()))
+        set_setting(key, starmkt_dec_str(number))
     elif kind == "int":
         number = starmkt_parse_stars(value)
         if number is None or number > 1000000:
@@ -855,8 +869,8 @@ def starmkt_buy_min_stars() -> int:
 
 def starmkt_buy_ton_price():
     """سعر TON بالدولار: يدوي إن ضبطه المالك (يتجاوز التلقائي)، وإلا آخر سعر تلقائي حديث."""
-    manual = starmkt_parse_decimal(get_setting(STARMKT_BUY_TON_PRICE_KEY))
-    if manual is not None:
+    manual = _starmkt_decimal_setting(STARMKT_BUY_TON_PRICE_KEY, Decimal(0))
+    if manual > 0:
         return manual
     auto = starmkt_parse_decimal(get_setting(STARMKT_BUY_TON_AUTO_KEY), max_places=12)
     try:
@@ -892,7 +906,7 @@ def starmkt_refresh_ton_price() -> bool:
     price = starmkt_fetch_ton_price_usd()
     if price is None:
         return False
-    set_setting(STARMKT_BUY_TON_AUTO_KEY, str(price.quantize(Decimal("0.0001"), ROUND_HALF_UP).normalize()))
+    set_setting(STARMKT_BUY_TON_AUTO_KEY, starmkt_dec_str(price.quantize(Decimal("0.0001"), ROUND_HALF_UP)))
     set_setting(STARMKT_BUY_TON_AUTO_AT_KEY, str(time.time()))
     return True
 
@@ -1158,9 +1172,9 @@ async def _starmkt_buy_text(update, context, text: str, state: str) -> bool:
                 reply_markup=cancel,
             )
             return True
-        data.update({"amount": str(amount.normalize()), "stars": stars})
+        data.update({"amount": starmkt_dec_str(amount), "stars": stars})
         if currency == "ton":
-            data["ton_price"] = str(starmkt_buy_ton_price().normalize())
+            data["ton_price"] = starmkt_dec_str(starmkt_buy_ton_price())
         context.user_data["starmkt_buy"] = data
         if currency == "iqd":
             context.user_data["state"] = "starmkt_buy_sender"
