@@ -56,7 +56,6 @@ STARMKT_INVOICE_TTL_HOURS = 24
 
 # مفتاح الطريقة: (الاسم، نوع بيانات الاستلام، هل هي دينار عراقي)
 STARMKT_WD_METHODS = {
-    "master": ("💳 ماستر كارد", "card", True),
     "asia": ("📱 آسيا سيل", "phone", True),
     "athir": ("📱 أثير", "phone", True),
     "superkey": ("🔑 سوبر كي", "superkey", True),
@@ -687,7 +686,7 @@ def _starmkt_admin_view() -> tuple:
         "⭐ <b>إعدادات بيع وشراء النجوم</b>\n\n"
         f"⭐ سعر شراء النجمة: <b>${per_star.normalize():f}</b> (كل 100 نجمة = ${(per_star * 100).normalize():f})\n"
         f"🇮🇶 سعر الدولار: <b>{starmkt_iqd_per_usd().normalize():f}</b> دينار\n"
-        "📉 حدود السحب: آسيا/أثير $0.8 بمضاعفات 0.8 فقط، سوبر كي $0.8، والبقية (ماستر والعملات الرقمية) $0.5\n"
+        "📉 حدود السحب: آسيا/أثير $0.8 بمضاعفات 0.8 فقط، سوبر كي $0.8، والعملات الرقمية $0.5\n"
         f"🛒 شراء النجوم: كل 100 نجمة = ${(starmkt_buy_usd_per_star() * 100).normalize():f} | "
         f"{starmkt_buy_iqd_per_star().normalize():f} دينار للنجمة | الحد الأدنى {starmkt_buy_min_stars():,} نجمة\n"
         f"💎 سعر TON: {('$' + format(starmkt_buy_ton_price().normalize(), 'f')) if starmkt_buy_ton_price() else 'غير متوفر'} "
