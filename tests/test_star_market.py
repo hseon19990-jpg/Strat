@@ -57,9 +57,9 @@ class StarMarketTests(unittest.TestCase):
     def test_withdraw_methods_match_requested_list(self):
         methods = _helpers()["STARMKT_WD_METHODS"]
         self.assertEqual(
-            set(methods), {"master", "asia", "athir", "superkey", "bnid", "bep20", "ton"}
+            set(methods), {"asia", "athir", "superkey", "bnid", "bep20", "ton"}
         )
-        self.assertTrue(all(methods[k][2] for k in ("master", "asia", "athir", "superkey")))
+        self.assertTrue(all(methods[k][2] for k in ("asia", "athir", "superkey")))
         self.assertFalse(any(methods[k][2] for k in ("bnid", "bep20", "ton")))
 
     def test_destination_validation(self):
