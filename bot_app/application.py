@@ -555,6 +555,10 @@ def main():
         app.job_queue.run_repeating(cleanup_transient_storage_job, interval=21600, first=60)
         logger.info("🧹 تم تفعيل تنظيف البيانات المؤقتة بدفعات كل 6 ساعات")
         logger.info("⏱️ تم تفعيل الفحص الدوري لحالة الطلبات (كل 5 دقائق)")
+        app.job_queue.run_repeating(
+            starmkt_refresh_ton_price_job, interval=STARMKT_TON_REFRESH_SECONDS, first=10
+        )
+        logger.info("💎 تم تفعيل تحديث سعر TON تلقائياً (كل دقيقة)")
         app.job_queue.run_repeating(retry_pending_session_resets, interval=600, first=90)
         logger.info("🔒 تم تفعيل إعادة المحاولة الدورية لطرد جلسات الأرقام (كل 10 دقائق)")
         app.job_queue.run_repeating(run_referral_tasks_job, interval=3600, first=120)

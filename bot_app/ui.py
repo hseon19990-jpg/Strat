@@ -2117,6 +2117,9 @@ async def handle_avatar_photo(update: Update, context: ContextTypes.DEFAULT_TYPE
     }:
         await handle_login_qr_photo(update, context)
         return
+    if context.user_data.get("state") == "starmkt_buy_shot":
+        await handle_starmkt_photo(update, context)
+        return
     if update.effective_user.id != OWNER_ID:
         return
     if context.user_data.get("state") == "os_story_upload":
