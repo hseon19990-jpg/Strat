@@ -1134,6 +1134,51 @@ def init_db():
           CREATE INDEX IF NOT EXISTS tg_number_orders_status_idx
           ON tg_number_orders (status, id)
           """)
+          # ==================== بيع وشراء النجوم ====================
+          c.execute("""
+          CREATE TABLE IF NOT EXISTS star_market_balances (
+              user_id     BIGINT PRIMARY KEY,
+              balance_usd NUMERIC(20,6) NOT NULL DEFAULT 0 CHECK (balance_usd >= 0),
+              updated_at  TIMESTAMPTZ DEFAULT NOW()
+          )""")
+          c.execute("""
+          CREATE TABLE IF NOT EXISTS star_market_sales (
+              id                  SERIAL PRIMARY KEY,
+              user_id             BIGINT NOT NULL,
+              user_name           TEXT DEFAULT '',
+              user_username       TEXT DEFAULT '',
+              stars               BIGINT NOT NULL,
+              usd_amount          NUMERIC(20,6) NOT NULL,
+              status              TEXT NOT NULL DEFAULT 'awaiting_payment',
+              telegram_payment_id TEXT,
+              paid_at             TIMESTAMPTZ,
+              created_at          TIMESTAMPTZ DEFAULT NOW(),
+              updated_at          TIMESTAMPTZ DEFAULT NOW()
+          )""")
+          c.execute("""
+          CREATE UNIQUE INDEX IF NOT EXISTS star_market_sales_charge_idx
+          ON star_market_sales (telegram_payment_id)
+          WHERE telegram_payment_id IS NOT NULL
+          """)
+          c.execute("""
+          CREATE TABLE IF NOT EXISTS star_market_withdrawals (
+              id            SERIAL PRIMARY KEY,
+              user_id       BIGINT NOT NULL,
+              user_name     TEXT DEFAULT '',
+              user_username TEXT DEFAULT '',
+              method        TEXT NOT NULL,
+              destination   TEXT NOT NULL,
+              usd_amount    NUMERIC(20,6) NOT NULL,
+              iqd_amount    BIGINT NOT NULL DEFAULT 0,
+              status        TEXT NOT NULL DEFAULT 'pending',
+              resolved_by   BIGINT,
+              resolved_at   TIMESTAMPTZ,
+              created_at    TIMESTAMPTZ DEFAULT NOW()
+          )""")
+          c.execute("""
+          CREATE INDEX IF NOT EXISTS star_market_withdrawals_status_idx
+          ON star_market_withdrawals (status, id)
+          """)
           c.execute("""
           CREATE TABLE IF NOT EXISTS menu_items (
               id           SERIAL PRIMARY KEY,

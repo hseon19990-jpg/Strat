@@ -21,6 +21,7 @@ _SECTION_NAMES = (
     "number_admin",
     "buyback",
     "tg_numbers",
+    "star_market",
     "services",
     "legendary_comment",
     "ui",

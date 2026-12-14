@@ -258,6 +258,44 @@ def _place_prize_exchange_button(rows):
     return rows
 
 
+STARMKT_MENU_ACTION = "starmkt:menu"
+STARMKT_MENU_LABEL = "⭐ بيع وشراء النجوم"
+
+
+def _place_starmkt_button(rows, index):
+    """يضع زر «بيع وشراء النجوم» في صف مستقل عند الموضع index (قرب رابط الدعوة).
+
+    يحافظ على الاسم الذي ضبطه المالك من إدارة الأزرار، وإن أخفاه المالك من
+    هناك فلا نعيده. وإن لم يكن مسجلاً في قاعدة البيانات نضيفه بالاسم الافتراضي.
+    """
+    button = None
+    for row in rows:
+        for btn in row:
+            if getattr(btn, "callback_data", None) == STARMKT_MENU_ACTION:
+                button = btn
+                break
+        if button is not None:
+            break
+    if button is None:
+        try:
+            known = {
+                item["action_value"]
+                for item in get_menu_items("main", only_enabled=False)
+            }
+        except Exception:
+            known = set()
+        if STARMKT_MENU_ACTION in known:
+            return rows  # مخفي من المالك عمداً
+        button = InlineKeyboardButton(
+            STARMKT_MENU_LABEL, callback_data=STARMKT_MENU_ACTION
+        )
+    else:
+        rows[:] = [[b for b in row if b is not button] for row in rows]
+        rows[:] = [row for row in rows if row]
+    rows.insert(min(max(index, 0), len(rows)), [button])
+    return rows
+
+
 # ───────────── تجميع أزرار القائمة الرئيسية في أزرار رئيسية ─────────────
 # لتصغير الواجهة: الأزرار المذكورة هنا تختفي من الشاشة الأولى وتظهر داخل
 # زر مجمّع واحد. يمكنك تغيير المحتوى بتعديل القوائم التالية فقط.
@@ -309,6 +347,11 @@ def _filtered_main_menu_items(is_owner=False):
         menu_items = [
             item for item in menu_items
             if item["action_value"] != "tgnum:start"
+        ]
+    if not is_owner and not is_starmkt_visible():
+        menu_items = [
+            item for item in menu_items
+            if item["action_value"] != STARMKT_MENU_ACTION
         ]
     return menu_items
 
@@ -392,8 +435,12 @@ def main_menu_kb(
                 callback_data="na:panel",
             )
         ])
-    if referral_items:
-        rows[0:0] = build_kb_rows(referral_items[:1])
+    referral_rows = build_kb_rows(referral_items[:1]) if referral_items else []
+    if referral_rows:
+        rows[0:0] = referral_rows
+    # زر بيع وشراء النجوم: مباشرة بعد رابط الدعوة.
+    if is_owner or is_starmkt_visible():
+        _place_starmkt_button(rows, len(referral_rows))
     return InlineKeyboardMarkup(rows)
 
 def _render_service_list():
@@ -998,6 +1045,7 @@ OWNER_SETTINGS_GROUPS = [
     ("prices", "💰 الأسعار والعملات", (
         "os:edit_star_rate", "os:edit_exchange_rate", "os:edit_jewel_star_price", "os:edit_jewel_to_points_rate",
         "os:edit_points_to_jewel_rate", "os:manage_star_packages", "os:manage_points",
+        "starmkt:admin",
     ), ()),
     ("rewards", "🎁 الإحالات والهدايا", (
         "os:edit_new_users_group", "os:edit_referral", "os:referral_levels", "os:ref_type_toggle", "os:ref_fraud_toggle", "os:ref_l1_jewels",
@@ -1154,6 +1202,12 @@ def _owner_settings_visible_items():
         items.append({
             "id": -1, "menu": "owner_settings", "label": "📲 إعدادات أرقام تلي",
             "action_type": "builtin", "action_value": "tgnum:admin",
+            "width": 1, "enabled": 1,
+        })
+    if "starmkt:admin" not in known:
+        items.append({
+            "id": -2, "menu": "owner_settings", "label": "⭐ إعدادات بيع وشراء النجوم",
+            "action_type": "builtin", "action_value": "starmkt:admin",
             "width": 1, "enabled": 1,
         })
     return items

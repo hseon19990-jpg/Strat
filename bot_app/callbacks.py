@@ -322,6 +322,10 @@ async def handle_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if await handle_tgnum_callback(update, context, q, data, user, is_own):
             return
 
+    if data.startswith("starmkt:"):
+        if await handle_starmkt_callback(update, context, q, data, user, is_own):
+            return
+
     if data.startswith("ctlogin:"):
         if await handle_login_assist_callback(update, context, q, data, user, is_own):
             return

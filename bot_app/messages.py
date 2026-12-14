@@ -317,6 +317,19 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
 
+    if state.startswith("starmkt_") or state.startswith("os_starmkt_"):
+        try:
+            if await handle_starmkt_text(update, context, text):
+                return
+        except Exception as exc:
+            logger.exception("فشل معالجة بيع وشراء النجوم للمستخدم %s: %s", user.id, exc)
+            context.user_data["state"] = "main_menu"
+            await update.message.reply_text(
+                "⚠️ حدث خطأ أثناء المعالجة. حاول مجدداً.",
+                reply_markup=main_menu_kb(is_own),
+            )
+            return
+
     if state.startswith("buyback_"):
         try:
             if await handle_buyback_text(update, context, text):
