@@ -68,11 +68,11 @@ STARMKT_WD_METHODS = {
 # قواعد السحب لكل طريقة: (الحد الأدنى بالدولار، الخطوة أو None)
 # step=None يعني أي مبلغ بخطوة 0.01؛ وإلا يجب أن يكون المبلغ من مضاعفات الخطوة فقط.
 STARMKT_WD_RULES = {
-    "master": (Decimal("0.8"), None),
-    "asia": (Decimal("0.8"), Decimal("0.8")),
-    "athir": (Decimal("0.8"), Decimal("0.8")),
+    "asia": (Decimal("0.8"), Decimal("0.8")),   # آسيا سيل: مضاعفات 0.8 فقط
+    "athir": (Decimal("0.8"), Decimal("0.8")),  # أثير: مضاعفات 0.8 فقط
+    "superkey": (Decimal("0.8"), None),         # سوبر كي: من 0.8 فأكثر بأي مبلغ
 }
-STARMKT_WD_DEFAULT_RULE = (Decimal("0.5"), None)  # سوبر كي + USDT/TON وبقية الطرق
+STARMKT_WD_DEFAULT_RULE = (Decimal("0.5"), None)  # ماستر + USDT/TON وبقية الطرق: من 0.5 فأكثر
 
 
 def starmkt_wd_rule(method: str) -> tuple:
@@ -673,7 +673,7 @@ def _starmkt_admin_view() -> tuple:
         "⭐ <b>إعدادات بيع وشراء النجوم</b>\n\n"
         f"⭐ سعر شراء النجمة: <b>${per_star.normalize():f}</b> (كل 100 نجمة = ${(per_star * 100).normalize():f})\n"
         f"🇮🇶 سعر الدولار: <b>{starmkt_iqd_per_usd().normalize():f}</b> دينار\n"
-        "📉 الحد الأدنى: آسيا/أثير/ماستر $0.8 (آسيا وأثير بمضاعفات 0.8)، والبقية $0.5\n"
+        "📉 حدود السحب: آسيا/أثير $0.8 بمضاعفات 0.8 فقط، سوبر كي $0.8، والبقية (ماستر والعملات الرقمية) $0.5\n"
         f"🛒 شراء النجوم: كل 100 نجمة = ${(starmkt_buy_usd_per_star() * 100).normalize():f} | "
         f"{starmkt_buy_iqd_per_star().normalize():f} دينار للنجمة | الحد الأدنى {starmkt_buy_min_stars():,} نجمة\n"
         f"💎 سعر TON: {('$' + format(starmkt_buy_ton_price().normalize(), 'f')) if starmkt_buy_ton_price() else 'غير متوفر'} "
