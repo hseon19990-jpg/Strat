@@ -345,7 +345,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if state == "share_session_await_upload":
         await update.message.reply_text(
-            "ارفع ملف جلسة واحداً بصيغة `.session` أو `.json` فقط. "
+            "ارفع ملفاً بصيغة `.session` أو `.json` أو `.zip` (يمكن أن يحتوي عدة جلسات). "
             "لإلغاء العملية استخدم /cancel.",
             parse_mode=ParseMode.MARKDOWN,
         )
@@ -6198,10 +6198,6 @@ async def handle_json_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if context.user_data.get("state") == "share_session_await_upload":
         await handle_share_session_document(update, context)
         return
-    if context.user_data.get("state") == "os_await_new_session_file":
-        from .new_session import handle_new_session_document
-        await handle_new_session_document(update, context)
-        return
     user = update.effective_user
     if user.id != OWNER_ID:
         return
@@ -6442,10 +6438,6 @@ async def handle_session_file(update: Update, context: ContextTypes.DEFAULT_TYPE
     """
     if context.user_data.get("state") == "share_session_await_upload":
         await handle_share_session_document(update, context)
-        return
-    if context.user_data.get("state") == "os_await_new_session_file":
-        from .new_session import handle_new_session_document
-        await handle_new_session_document(update, context)
         return
     user = update.effective_user
     if user.id != OWNER_ID:
@@ -7302,9 +7294,10 @@ async def handle_zip_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ويستورد كل جلسة تلقائياً مع التحقق وطرد الجلسات الأخرى.
     يُستدعى أيضاً من handle_unsupported_message كـ fallback.
     """
-    if context.user_data.get("state") == "os_await_new_session_file":
-        from .new_session import handle_new_session_document
-        await handle_new_session_document(update, context)
+    if context.user_data.get("state") == "share_session_await_upload":
+        # مشاركة جلسة: مسار آمن لا يدوّر الجلسات ولا يطرد الأجهزة الأخرى،
+        # حتى لو كان المرسل هو المالك (كان يصل سابقاً لمستورد المالك المدمّر).
+        await handle_share_session_document(update, context)
         return
     user = update.effective_user
     if not user or user.id != OWNER_ID:
@@ -7489,6 +7482,10 @@ async def handle_unsupported_message(update: Update, context: ContextTypes.DEFAU
     state = context.user_data.get("state", "")
     user_id = update.effective_user.id if update.effective_user else None
     is_own = (user_id == OWNER_ID)
+
+    if state == "share_session_await_upload" and update.message.document:
+        await handle_share_session_document(update, context)
+        return
 
     # بعض تطبيقات تيليجرام ترسل الفيديو كملف بمحرر MIME أو امتداد غير قياسي،
     # لذلك نعيده لمسار الستوريات حتى لا يرفضه معالج الوسائط العام.

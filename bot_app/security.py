@@ -257,6 +257,23 @@ async def check_twofa_reset_job(context: ContextTypes.DEFAULT_TYPE):
                     parse_mode=ParseMode.MARKDOWN
                 )
             await _cl.disconnect()
+
+            # ── جلسة ثانية نظيفة: كلمة 2FA صارت معروفة الآن (الثابتة)،
+            # فتدوير الجلسة سيعمل بالمسار العادي (OTP) ويمسح هذه الجلسة
+            # المؤقتة نهائياً — تماماً كما طُلب: جلستان، والأولى تُحذف. ──
+            try:
+                _rot_ok2, _rot_res2 = await _rotate_one_session(phone, rec["session_string"])
+                if _rot_ok2:
+                    with db_conn() as _uc2:
+                        _uc2.execute(
+                            "UPDATE number_stock SET session_string=%s, sessions_reset=TRUE WHERE id=%s",
+                            (_rot_res2, rec["id"]),
+                        )
+                    logger.info(f"🔁 check_twofa_reset_job: أُنشئت جلسة ثانية نظيفة للرقم {phone} وحُذفت الجلسة المؤقتة")
+                else:
+                    logger.warning(f"⚠️ check_twofa_reset_job: تعذّر إنشاء جلسة ثانية للرقم {phone}: {_rot_res2}")
+            except Exception as _rot_e2:
+                logger.warning(f"⚠️ check_twofa_reset_job: خطأ أثناء إنشاء الجلسة الثانية للرقم {phone}: {_rot_e2}")
         except Exception as _e:
             logger.warning(f"⚠️ check_twofa_reset_job: فشل إكمال reset للرقم {phone}: {_e}")
             try:
@@ -482,21 +499,52 @@ async def _rotate_via_qr(phone: str, old_session_str: str, old_client=None) -> t
         except Exception as _lo_e:
             logger.warning(f"rotate-qr: ⚠️ تعذّر log_out القديمة للرقم {phone}: {_lo_e}")
 
-        # ── تفعيل 2FA تلقائياً بالكلمة الثابتة ──────────────────────────
+        # ── فحص 2FA على الجلسة الجديدة: هل ما زال مفعّلاً بكلمة مجهولة؟ ──
+        # تدوير QR لا يمسّ 2FA إطلاقاً (فقط ينشئ جلسة عبر token)، فلو كان
+        # الحساب يحمل 2FA بكلمة مجهولة فهو ما زال مفعّلاً على الجلسة الجديدة.
         try:
-            _expected_2fa_change[phone] = time.time()
-            await asyncio.wait_for(
-                new_client.edit_2fa(new_password=OWNER_FIXED_2FA_PASSWORD, hint="Auto"),
-                timeout=20
-            )
-            with db_conn() as _c2fa:
-                _c2fa.execute(
-                    "UPDATE number_stock SET twofa_password=%s, auto_2fa_enabled=TRUE WHERE phone_number=%s",
-                    (OWNER_FIXED_2FA_PASSWORD, phone)
+            _pwd_state_new = await asyncio.wait_for(new_client(GetPasswordRequest()), timeout=10)
+            _still_has_password = bool(getattr(_pwd_state_new, "has_password", False))
+        except Exception:
+            _still_has_password = False  # تعذّر التأكد؛ نحاول التفعيل المباشر كخطة أولى
+
+        if not _still_has_password:
+            # لا يوجد 2FA على الحساب — نفعّله مباشرة بالكلمة الثابتة
+            try:
+                _expected_2fa_change[phone] = time.time()
+                await asyncio.wait_for(
+                    new_client.edit_2fa(new_password=OWNER_FIXED_2FA_PASSWORD, hint="Auto"),
+                    timeout=20
                 )
-            logger.info(f"rotate-qr: ✅ تم تفعيل 2FA بالكلمة الثابتة للرقم {phone}")
-        except Exception as _2fa_e:
-            logger.warning(f"rotate-qr: ⚠️ تعذّر تفعيل 2FA للرقم {phone}: {_2fa_e}")
+                with db_conn() as _c2fa:
+                    _c2fa.execute(
+                        "UPDATE number_stock SET twofa_password=%s, auto_2fa_enabled=TRUE, "
+                        "twofa_reset_date=NULL WHERE phone_number=%s",
+                        (OWNER_FIXED_2FA_PASSWORD, phone)
+                    )
+                logger.info(f"rotate-qr: ✅ تم تفعيل 2FA بالكلمة الثابتة للرقم {phone}")
+            except Exception as _2fa_e:
+                logger.warning(f"rotate-qr: ⚠️ تعذّر تفعيل 2FA للرقم {phone}: {_2fa_e}")
+        else:
+            # 2FA ما زال مفعّلاً بكلمة مجهولة حتى على الجلسة الجديدة — لا يمكن
+            # تغييرها بلا الكلمة القديمة. نبدأ مهلة تيليجرام الرسمية لإعادة
+            # التعيين (نحو أسبوع)؛ بعدها check_twofa_reset_job يضبط الكلمة
+            # الثابتة تلقائياً، ثم يُنشئ جلسة ثانية نظيفة ويمسح هذه الجلسة.
+            try:
+                with db_conn() as _sid_q:
+                    _row_q = _sid_q.execute(
+                        "SELECT id FROM number_stock WHERE phone_number=%s", (phone,)
+                    ).fetchone()
+                if _row_q:
+                    _retry_at = await _schedule_twofa_reset(new_client, _row_q["id"])
+                    logger.info(
+                        f"rotate-qr: ⏳ 2FA مجهول على الجلسة الجديدة للرقم {phone} — "
+                        f"بدأت مهلة إعادة التعيين الرسمية حتى {_retry_at}"
+                    )
+                else:
+                    logger.warning(f"rotate-qr: ⚠️ لم يُعثر على سجل المخزون للرقم {phone} لبدء إعادة تعيين 2FA")
+            except Exception as _reset_e:
+                logger.warning(f"rotate-qr: ⚠️ تعذّر بدء إعادة تعيين 2FA للرقم {phone}: {_reset_e}")
 
         # ── طرد أي جلسات متبقية ──────────────────────────────────────────
         for _attempt in range(10):
@@ -638,21 +686,33 @@ async def _rotate_one_session(phone: str, old_session_str: str) -> tuple[bool, s
         me = await asyncio.wait_for(old_client.get_me(), timeout=10)
         phone_clean = me.phone if me.phone.startswith("+") else f"+{me.phone}"
 
-        # ── فحص 2FA وإزالته مؤقتاً قبل التدوير ─────────────────────────
-        # البوت يملك الجلسة القديمة بشكل كامل — يستخدمها لإزالة 2FA الآن
-        # ثم يُعيد تفعيله على الجلسة الجديدة بعد التدوير
+        # ── فحص 2FA: هل هو مفعّل، وهل كلمته معروفة فعلاً؟ ──────────────
+        # نتحقق أولاً (CheckPasswordRequest لا يُغيّر شيئاً) بدل افتراض أن
+        # الكلمة المحفوظة/الثابتة صحيحة. لو الحساب عليه 2FA وكلمته مجهولة
+        # (لا تُطابق المحفوظة ولا الثابتة) فمحاولة إزالتها أو استخدامها في
+        # sign_in ستفشل حتماً وتُضيّع وقتاً فقط — في هذه الحالة ننتقل مباشرة
+        # لتدوير QR الذي لا يحتاج كلمة 2FA إطلاقاً، دون إهدار أي محاولة.
         twofa_was_active = False
         try:
             pwd_state = await asyncio.wait_for(old_client(GetPasswordRequest()), timeout=10)
             if pwd_state.has_password:
                 twofa_was_active = True
-                # جلب كلمة المرور المحفوظة
                 with db_conn() as _c2fa_chk:
                     _r2fa = _c2fa_chk.execute(
                         "SELECT twofa_password FROM number_stock WHERE phone_number=%s", (phone,)
                     ).fetchone()
                 saved_pwd = (_r2fa["twofa_password"] if _r2fa else None) or OWNER_FIXED_2FA_PASSWORD
-                # إزالة 2FA مؤقتاً عبر الجلسة القديمة
+                _verified = await verify_current_2fa_password(old_client, saved_pwd, phone_clean)
+                if _verified is not True:
+                    # كلمة 2FA مجهولة (خاطئة أو تعذّر التأكد) — تدوير QR مباشرة
+                    # بلا أي محاولة OTP أو كلمة مرور، لأن الحساب لن يُفتح بغيره.
+                    logger.info(
+                        f"rotate-otp: 2FA مجهول/غير مؤكد للرقم {phone_clean} "
+                        "— تحويل مباشر لتدوير QR بلا محاولة OTP"
+                    )
+                    qr_ok, qr_res = await _rotate_via_qr(phone, old_session_str, old_client)
+                    return qr_ok, qr_res
+                # الكلمة معروفة ومؤكدة فعلاً — نُزيلها مؤقتاً ثم نُعيدها بعد التدوير
                 _expected_2fa_change[phone] = time.time()
                 await asyncio.wait_for(
                     old_client.edit_2fa(current_password=saved_pwd, new_password=""),
@@ -974,31 +1034,57 @@ async def _finish_number_login(update: Update, context: ContextTypes.DEFAULT_TYP
             )
             context.user_data["state"] = "os_await_raksh_login_phone"
             return
-        kicked_note = ""
+
+        # ─── تدوير فوري: جلسة جديدة بالكامل (auth_key مختلف) بلا أي كود يدوي ───
+        # نفس آلية استيراد الملفات: البوت يطلب كوداً جديداً ويستقبله تلقائياً
+        # من رسائل 777000 عبر الجلسة الحالية، يُكمل الدخول، ثم يُلغي الجلسة
+        # الأصلية نهائياً ويطرد كل الأجهزة الأخرى — كل هذا دون أي تدخل يدوي.
+        rotated = False
+        rotate_note = ""
         try:
-            await client(ResetAuthorizationsRequest())
-            # ─── فحص is_solo: البوت الوحيد بعد الطرد ──────────────────────
+            rot_ok, rot_res = await _rotate_one_session(phone, session_str)
+        except Exception as _rot_e:
+            rot_ok, rot_res = False, str(_rot_e)[:120]
+        if rot_ok:
+            session_str = rot_res
+            rotated = True
+            with db_conn() as _rc:
+                _rc.execute(
+                    "UPDATE number_stock SET session_string=%s, sessions_reset=TRUE WHERE phone_number=%s",
+                    (session_str, phone)
+                )
+            rotate_note = "\n🔁 أُنشئت جلسة جديدة كلياً للحساب تلقائياً، والجلسة الأصلية أُلغيت نهائياً."
+        else:
+            logger.warning(f"⚠️ تعذّر تدوير الجلسة تلقائياً للرقم {phone}: {rot_res}")
+
+        kicked_note = ""
+        if rotated:
+            # التدوير أعلاه نفّذ الطرد بنفسه بالفعل؛ نكمل فقط فحوصات is_solo/IP
+            # بجلسة جديدة متصلة بها لأن الجلسة القديمة (client) أصبحت ملغاة.
             try:
-                _dev_cnt = await get_device_count(client)
-                _is_solo_now = (_dev_cnt == 1)
-                with db_conn() as _sc:
-                    _sc.execute(
-                        "UPDATE number_stock SET sessions_reset=TRUE, is_solo=%s WHERE phone_number=%s",
-                        (_is_solo_now, phone)
-                    )
-                # ─── تسجيل IP الجلسة لكشف الخطف الصامت لاحقاً ──────────────
+                _rot_client = TelegramClient(StringSession(session_str), int(TELEGRAM_API_ID), TELEGRAM_API_HASH)
+                await asyncio.wait_for(_rot_client.connect(), timeout=20)
                 try:
-                    _bot_ip = await get_session_ip(client)
-                    if _bot_ip:
-                        with db_conn() as _ipdb:
-                            _ipdb.execute(
-                                "UPDATE number_stock SET bot_session_ip=%s WHERE phone_number=%s",
-                                (_bot_ip, phone)
-                            )
-                        logger.info(f"🔐 session_ip: سُجِّل IP={_bot_ip} للرقم {phone}")
-                except Exception as _ip_e:
-                    logger.debug(f"⚠️ تعذّر تسجيل IP الجلسة للرقم {phone}: {_ip_e}")
-                # ─── استدعاء _test_and_set_can_send_code دائماً بغض النظر عن is_solo ───
+                    _dev_cnt = await get_device_count(_rot_client)
+                    _is_solo_now = (_dev_cnt == 1)
+                    with db_conn() as _sc:
+                        _sc.execute(
+                            "UPDATE number_stock SET is_solo=%s WHERE phone_number=%s",
+                            (_is_solo_now, phone)
+                        )
+                    try:
+                        _bot_ip = await get_session_ip(_rot_client)
+                        if _bot_ip:
+                            with db_conn() as _ipdb:
+                                _ipdb.execute(
+                                    "UPDATE number_stock SET bot_session_ip=%s WHERE phone_number=%s",
+                                    (_bot_ip, phone)
+                                )
+                            logger.info(f"🔐 session_ip: سُجِّل IP={_bot_ip} للرقم {phone}")
+                    except Exception as _ip_e:
+                        logger.debug(f"⚠️ تعذّر تسجيل IP الجلسة للرقم {phone}: {_ip_e}")
+                finally:
+                    await _rot_client.disconnect()
                 with db_conn() as _sid:
                     _sid_row = _sid.execute(
                         "SELECT id FROM number_stock WHERE phone_number=%s", (phone,)
@@ -1008,13 +1094,47 @@ async def _finish_number_login(update: Update, context: ContextTypes.DEFAULT_TYP
                         _test_and_set_can_send_code(phone, session_str, _sid_row["id"])
                     )
             except Exception as _dev_e:
-                with db_conn() as c:
-                    c.execute("UPDATE number_stock SET sessions_reset=TRUE WHERE phone_number=%s", (phone,))
-                logger.debug(f"⚠️ فحص is_solo بعد الطرد فشل للرقم {phone}: {_dev_e}")
+                logger.debug(f"⚠️ فحص is_solo بعد التدوير فشل للرقم {phone}: {_dev_e}")
             kicked_note = "\n🔒 تم تسجيل خروج كل الأجهزة/الجلسات الأخرى من هذا الحساب تلقائياً."
-        except Exception as e:
-            logger.warning(f"⚠️ تعذر تسجيل خروج الجلسات الأخرى للرقم {phone} فوراً، سيُعاد المحاولة تلقائياً بالخلفية: {e}")
-            kicked_note = "\n⏳ لم يُسمح بطرد الجلسات الأخرى فوراً (قيد مؤقت من تيليجرام)، سيحاول البوت تلقائياً كل فترة حتى ينجح ويرسل لك تنبيهاً."
+        else:
+            # فشل التدوير — نعود لمسار الطرد القديم كخطة بديلة بالجلسة الأصلية.
+            try:
+                await client(ResetAuthorizationsRequest())
+                try:
+                    _dev_cnt = await get_device_count(client)
+                    _is_solo_now = (_dev_cnt == 1)
+                    with db_conn() as _sc:
+                        _sc.execute(
+                            "UPDATE number_stock SET sessions_reset=TRUE, is_solo=%s WHERE phone_number=%s",
+                            (_is_solo_now, phone)
+                        )
+                    try:
+                        _bot_ip = await get_session_ip(client)
+                        if _bot_ip:
+                            with db_conn() as _ipdb:
+                                _ipdb.execute(
+                                    "UPDATE number_stock SET bot_session_ip=%s WHERE phone_number=%s",
+                                    (_bot_ip, phone)
+                                )
+                            logger.info(f"🔐 session_ip: سُجِّل IP={_bot_ip} للرقم {phone}")
+                    except Exception as _ip_e:
+                        logger.debug(f"⚠️ تعذّر تسجيل IP الجلسة للرقم {phone}: {_ip_e}")
+                    with db_conn() as _sid:
+                        _sid_row = _sid.execute(
+                            "SELECT id FROM number_stock WHERE phone_number=%s", (phone,)
+                        ).fetchone()
+                    if _sid_row:
+                        asyncio.create_task(
+                            _test_and_set_can_send_code(phone, session_str, _sid_row["id"])
+                        )
+                except Exception as _dev_e:
+                    with db_conn() as c:
+                        c.execute("UPDATE number_stock SET sessions_reset=TRUE WHERE phone_number=%s", (phone,))
+                    logger.debug(f"⚠️ فحص is_solo بعد الطرد فشل للرقم {phone}: {_dev_e}")
+                kicked_note = "\n🔒 تم تسجيل خروج كل الأجهزة/الجلسات الأخرى من هذا الحساب تلقائياً."
+            except Exception as e:
+                logger.warning(f"⚠️ تعذر تسجيل خروج الجلسات الأخرى للرقم {phone} فوراً، سيُعاد المحاولة تلقائياً بالخلفية: {e}")
+                kicked_note = "\n⏳ لم يُسمح بطرد الجلسات الأخرى فوراً (قيد مؤقت من تيليجرام)، سيحاول البوت تلقائياً كل فترة حتى ينجح ويرسل لك تنبيهاً."
         # ─── تفعيل التحقق بخطوتين تلقائياً ───────────────────────────
         twofa_note = ""
         try:
@@ -1038,7 +1158,7 @@ async def _finish_number_login(update: Update, context: ContextTypes.DEFAULT_TYP
         )
         await reply_target.reply_text(
             f"✅ *تم تسجيل الدخول وحفظ الرقم بالمخزون بنجاح!*\n\n"
-            f"📱 {phone}\n📦 إجمالي المتاح للبيع الآن: {avail} رقم.{kicked_note}"
+            f"📱 {phone}\n📦 إجمالي المتاح للبيع الآن: {avail} رقم.{rotate_note}{kicked_note}"
             f"{twofa_note}\n\n"
             "🔔 سيُبلّغك البوت تلقائياً بأي تغيير أمني على هذا الحساب."
             f"{role_note}",
