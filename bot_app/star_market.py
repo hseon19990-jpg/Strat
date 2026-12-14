@@ -963,6 +963,23 @@ def starmkt_buy_info_text(method: str) -> str:
     return "\n".join(lines)
 
 
+def starmkt_buy_menu_prices_text() -> str:
+    """الأسعار والحدود الدنيا لكل نوع دفع، تظهر على شاشة اختيار طريقة الشراء."""
+    usd_star = starmkt_buy_usd_per_star()
+    iqd_star = starmkt_buy_iqd_per_star()
+    min_stars = starmkt_buy_min_stars()
+    return (
+        "🟡 USDT / TON وبقية العملات الرقمية:\n"
+        f"⭐ سعر 100 نجمة = ${(usd_star * 100).normalize():f}\n"
+        f"📉 الحد الأدنى للشحن {min_stars:,} نجمة = ${(usd_star * min_stars).normalize():f}\n\n"
+        "💳 الماستر:\n"
+        f"⭐ سعر النجمة الواحدة = {iqd_star.normalize():f} دينار\n"
+        f"⭐ سعر 100 نجمة = {int(iqd_star * 100):,} دينار\n"
+        f"📉 الحد الأدنى للشحن {min_stars:,} نجمة = {int(iqd_star * min_stars):,} دينار\n\n"
+        "⚠️ لا نتحمل أي رسوم تحويل، يجب أن يصل المبلغ إلينا كاملاً."
+    )
+
+
 def _starmkt_buy_contact_markup(back: str = "starmkt:buy") -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([_starmkt_back(back)] + contact_owner_row())
 
@@ -1015,7 +1032,9 @@ async def _starmkt_buy_callback(update, context, q, parts: list, user) -> None:
     sub = parts[2] if len(parts) > 2 else ""
     if sub == "":
         _starmkt_buy_clear(context)
-        await _starmkt_edit(q, starmkt_buy_text(), _starmkt_buy_menu_markup())
+        await _starmkt_edit(
+            q, f"{starmkt_buy_text()}\n\n{starmkt_buy_menu_prices_text()}", _starmkt_buy_menu_markup()
+        )
     elif sub == "usdt":
         _starmkt_buy_clear(context)
         await _starmkt_edit(
@@ -1279,7 +1298,15 @@ async def handle_starmkt_callback(update, context, q, data: str, user, is_owner:
         minimum, _step = starmkt_wd_rule(method)
         if balance < minimum:
             context.user_data["state"] = "main_menu"
-            await _starmkt_edit(q, "⚠️ رصيدك غير كافٍ.", _starmkt_insufficient_markup("starmkt:wd"))
+            label_low = STARMKT_WD_METHODS[method][0]
+            await _starmkt_edit(
+                q,
+                "⚠️ رصيدك أقل من الحد الأدنى المطلوب لعمليات السحب.\n\n"
+                f"💳 الطريقة: {label_low}\n"
+                f"💰 رصيدك: ${starmkt_money(balance)}\n"
+                f"📉 {starmkt_wd_rule_text(method)}",
+                _starmkt_insufficient_markup("starmkt:wd"),
+            )
             return True
         label, _kind, is_iqd = STARMKT_WD_METHODS[method]
         context.user_data.update({"state": "starmkt_await_wd_amount", "starmkt_wd_method": method})
