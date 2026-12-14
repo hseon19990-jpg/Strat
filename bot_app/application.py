@@ -107,6 +107,8 @@ async def pre_checkout_router(update: Update, context: ContextTypes.DEFAULT_TYPE
         await wheel_pre_checkout(update, context)
     elif payload.startswith(STARMKT_PAYLOAD_PREFIX):
         await starmkt_pre_checkout(update, context)
+    elif payload.startswith(CHEAPSESS_PAYLOAD_PREFIX):
+        await cheapsess_pre_checkout(update, context)
     else:
         await pre_checkout(update, context)
 
@@ -122,6 +124,8 @@ async def successful_payment_router(update: Update, context: ContextTypes.DEFAUL
         await wheel_successful_payment(update, context)
     elif payload.startswith(STARMKT_PAYLOAD_PREFIX):
         await starmkt_successful_payment(update, context)
+    elif payload.startswith(CHEAPSESS_PAYLOAD_PREFIX):
+        await cheapsess_successful_payment(update, context)
     else:
         await successful_payment(update, context)
 

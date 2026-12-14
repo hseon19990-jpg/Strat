@@ -577,6 +577,7 @@ def tgnum_catalog_keyboard(countries: list, page: int) -> tuple:
             )
             for page_num in range(start_page, min(start_page + 7, total_pages))
         ])
+    rows.append([InlineKeyboardButton("💎 أرخص الجلسات / أرخص الحسابات", callback_data="tgnum:cheap")])
     rows.append([InlineKeyboardButton("🔎 بحث عن الدولة", callback_data=f"tgnum:search:{page}")])
     rows.append([InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="main_menu")])
     return InlineKeyboardMarkup(rows), total_pages
@@ -890,6 +891,7 @@ def _tgnum_admin_view() -> tuple:
         f"{'' if stars_set else ' (افتراضي)'}\n"
         f"💎 سعر الجواهر: {tgnum_jewels_rate().normalize():f} جوهرة لكل 1$"
         f"{'' if jewels_set else ' (افتراضي)'}\n"
+        f"💎 أرخص الجلسات: بدون 2FA {cheapsess_price('no2fa')} نجمة | مع 2FA {cheapsess_price('2fa')} نجمة\n"
         f"👁 الظهور للأعضاء: {'ظاهر ✅' if visible else 'مخفي ❌'}\n"
         f"📋 طلبات بانتظار التسليم: {pending}"
     )
@@ -899,6 +901,8 @@ def _tgnum_admin_view() -> tuple:
         [InlineKeyboardButton("👥 رابط/معرّف كروب الطلبات", callback_data="tgnum:admin:group")],
         [InlineKeyboardButton("⭐ سعر النجوم", callback_data="tgnum:admin:stars"),
          InlineKeyboardButton("💎 سعر الجواهر", callback_data="tgnum:admin:jewels")],
+        [InlineKeyboardButton("💎 سعر جلسة بدون 2FA", callback_data="tgnum:admin:cs_no2fa"),
+         InlineKeyboardButton("💎 سعر جلسة مع 2FA", callback_data="tgnum:admin:cs_2fa")],
         [InlineKeyboardButton("🔄 اختبار الاتصال بالمورد", callback_data="tgnum:admin:test")],
         [InlineKeyboardButton(f"📋 الطلبات المعلقة ({pending})", callback_data="tgnum:admin:pending")],
         [InlineKeyboardButton(
@@ -941,6 +945,14 @@ async def _tgnum_handle_admin_callback(update, context, q, parts: list) -> None:
         state, prompt = _TGNUM_ADMIN_PROMPTS[sub]
         context.user_data["state"] = state
         await _tgnum_edit(q, html.escape(prompt), _tgnum_back_markup("tgnum:admin"))
+        return
+    if sub in {"cs_no2fa", "cs_2fa"}:
+        context.user_data["state"] = f"os_tgnum_cs_{sub[3:]}"
+        await _tgnum_edit(
+            q,
+            f"💎 أرسل سعر الجلسة الواحدة بالنجوم (الحالي: {cheapsess_price(sub[3:])}).\n(أرسل «حذف» للعودة للسعر الافتراضي)",
+            _tgnum_back_markup("tgnum:admin"),
+        )
         return
     if sub == "toggle":
         set_setting(TGNUM_VISIBLE_KEY, "0" if is_tgnum_visible() else "1")
@@ -1051,6 +1063,8 @@ async def handle_tgnum_callback(update, context, q, data: str, user, is_owner: b
         except (IndexError, ValueError):
             return 0
 
+    if action == "cheap":
+        return await cheapsess_handle_callback(update, context, q, parts)
     if action == "start":
         await _tgnum_show_catalog(q, context, 0, is_owner)
     elif action == "page":
@@ -1088,6 +1102,12 @@ async def handle_tgnum_text(update, context, text: str) -> bool:
     is_owner = user.id == OWNER_ID
     state = context.user_data.get("state", "")
     message = update.message
+
+    if state == "tgnum_cs_qty" or state.startswith("os_tgnum_cs_"):
+        if state == "tgnum_cs_qty" and not is_tgnum_visible() and not is_owner:
+            context.user_data["state"] = "main_menu"
+            return True
+        return await cheapsess_handle_text(update, context, text)
 
     if state == "tgnum_await_search":
         if not is_tgnum_visible() and not is_owner:
