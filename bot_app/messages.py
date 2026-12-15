@@ -6432,6 +6432,39 @@ async def handle_json_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     )
                 ok_list.append(f"{phone} 🔁")
             else:
+                final_sess = sess
+                # ── التدوير فشل — نطرد الجلسات الأخرى على الأقل بالجلسة
+                #    الأصلية حتى لا تبقى كل الأجهزة (بما فيها جهاز البائع)
+                #    تعمل بلا أي تغيير، كما يحدث في مسارَي .txt و.zip ──
+                try:
+                    _kick_cl = TelegramClient(
+                        StringSession(final_sess), int(TELEGRAM_API_ID), TELEGRAM_API_HASH
+                    )
+                    await asyncio.wait_for(_kick_cl.connect(), timeout=20)
+                    if await asyncio.wait_for(_kick_cl.is_user_authorized(), timeout=10):
+                        try:
+                            await _kick_cl(ResetAuthorizationsRequest())
+                            with db_conn() as _su:
+                                _su.execute(
+                                    "UPDATE number_stock SET sessions_reset=TRUE WHERE phone_number=%s",
+                                    (phone,)
+                                )
+                        except Exception as _ke:
+                            _ke_str = str(_ke)
+                            if "too new" in _ke_str or "cannot be used to reset" in _ke_str:
+                                with db_conn() as _sid_r:
+                                    _sid_r2 = _sid_r.execute(
+                                        "SELECT id FROM number_stock WHERE phone_number=%s", (phone,)
+                                    ).fetchone()
+                                if _sid_r2:
+                                    asyncio.create_task(
+                                        _retry_zip_kick(phone, final_sess, _sid_r2["id"], context.bot)
+                                    )
+                            else:
+                                logger.warning(f"⚠️ تعذّر طرد الجلسات الأخرى للرقم {phone} بعد فشل التدوير: {_ke_str[:80]}")
+                    await _kick_cl.disconnect()
+                except Exception as _kick_e:
+                    logger.warning(f"⚠️ تعذّر طرد الجلسات الأخرى للرقم {phone} بعد فشل التدوير: {_kick_e}")
                 ok_list.append(f"{phone} ⚠️ تدوير: {rot_res}")
             with db_conn() as _sid_db:
                 _sid_row = _sid_db.execute(
