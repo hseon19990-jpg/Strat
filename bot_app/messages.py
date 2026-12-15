@@ -16,6 +16,7 @@ from .ai_help import handle_aih_text, AIH_CHAT_STATE, AIH_NOTES_STATE, AIH_KEY_S
 from .clone_bot import handle_clone_text, CLONE_TOKEN_STATE, CLONE_LIMITS_STATE
 from .order_inspect import handle_order_inspect_text
 from .payment_audit import handle_payment_audit_text
+from .new_session import NEW_SESSION_STATE, handle_new_session_document
 
 def _extract_imported_twofa(payload) -> str:
     """Extract an imported cloud-password hint without exposing it in logs/messages."""
@@ -7553,6 +7554,12 @@ async def handle_unsupported_message(update: Update, context: ContextTypes.DEFAU
 
     if state == "share_session_await_upload" and update.message.document:
         await handle_share_session_document(update, context)
+        return
+
+    # ── إنشاء جلسة جديدة بدون 2FA: الملف ينتظره new_session.py، وليس
+    # الفخ العام أدناه الذي يرد "أرسل نصاً فقط" على أي رسالة os_await_* ──
+    if is_own and state == NEW_SESSION_STATE and update.message.document:
+        await handle_new_session_document(update, context)
         return
 
     # بعض تطبيقات تيليجرام ترسل الفيديو كملف بمحرر MIME أو امتداد غير قياسي،
