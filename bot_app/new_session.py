@@ -39,8 +39,12 @@ from telethon import TelegramClient
 from telethon.sessions import StringSession
 from telethon.tl.functions.auth import AcceptLoginTokenRequest, ExportLoginTokenRequest, ResetAuthorizationsRequest
 
-from .shared import OWNER_ID, TELEGRAM_API_ID, TELEGRAM_API_HASH
+from .shared import (
+    OWNER_ID, TELEGRAM_API_ID, TELEGRAM_API_HASH,
+    pyrogram_json_to_telethon, _maybe_convert_session,
+)
 from .database import db_conn
+import re as _re2
 
 logger = logging.getLogger(__name__)
 
@@ -76,13 +80,19 @@ def _extract_session_string(raw_bytes: bytes, fname: str):
                             return raw_s, "TXT/JSON"
                     if isinstance(data, list) and data and isinstance(data[0], str):
                         return data[0].strip(), "TXT/JSON"
+                    if isinstance(data, dict) and "dc_id" in data and "auth_key" in data:
+                        converted = pyrogram_json_to_telethon(data)
+                        if converted:
+                            return converted, "TXT/Pyrogram-JSON"
                 except Exception:
                     pass
-            # أول سطر غير فارغ يُفترض أنه StringSession خام (يبدأ عادة بـ "1")
+            # أول سطر غير فارغ: قد يكون StringSession خام، hex:dc، أو Pyrogram —
+            # يُوحَّد لصيغة Telethon StringSession صالحة قبل إرجاعه.
             for line in raw_text.splitlines():
                 candidate = line.strip()
                 if candidate and len(candidate) > 100:
-                    return candidate, "TXT/StringSession"
+                    normalized = _normalize_session_candidate(candidate)
+                    return (normalized or candidate), "TXT/StringSession"
         except Exception as e:
             logger.debug("new_session: تعذّر تحليل TXT (%s): %s", fname, e)
         return None, None
@@ -96,6 +106,10 @@ def _extract_session_string(raw_bytes: bytes, fname: str):
                 raw_s = (data.get("session_string") or data.get("session") or "").strip()
                 if raw_s:
                     return raw_s, "JSON"
+                if "dc_id" in data and "auth_key" in data:
+                    converted = pyrogram_json_to_telethon(data)
+                    if converted:
+                        return converted, "JSON/Pyrogram"
             if isinstance(data, list) and data and isinstance(data[0], str):
                 return data[0].strip(), "JSON/List"
         except Exception as e:
@@ -157,20 +171,50 @@ def _extract_session_string(raw_bytes: bytes, fname: str):
     return None, None
 
 
+def _normalize_session_candidate(raw: str):
+    """يوحّد أي صيغة جلسة محتملة (hex:dc، Pyrogram JSON، Pyrogram string، أو
+    Telethon StringSession خام) إلى Telethon StringSession صالح — نفس التحويل
+    المستخدَم في مسارات الاستيراد الأخرى (/import_hex، /import_session، ...).
+    يُرجع None إن تعذّر التعرّف على الصيغة أو فشل التحويل."""
+    s = (raw or "").strip()
+    if not s:
+        return None
+    # ── صيغة hex:dc (auth_key_hex:dc_id) — سطر واحد بلا مسافات ──
+    if ":" in s and " " not in s:
+        hex_part, _, dc_part = s.rpartition(":")
+        compact_hex = "".join(hex_part.split())
+        dc_part = dc_part.strip()
+        if dc_part in {"1", "2", "3", "4", "5"} and _re2.fullmatch(r"[0-9a-fA-F]{512}", compact_hex):
+            converted = pyrogram_json_to_telethon({"dc_id": int(dc_part), "auth_key": compact_hex})
+            if converted:
+                return converted
+            return None
+    # ── Telethon خام، أو Pyrogram (JSON/نصي) يُحوَّل تلقائياً ──
+    converted = _maybe_convert_session(s)
+    return converted or None
+
+
 def _parse_json_session(raw_text: str):
     """يحاول استخراج session_string من نص JSON (كائن أو نص أو قائمة)."""
     try:
         data = _json.loads(raw_text)
     except Exception:
         return None
+    candidate = None
     if isinstance(data, str):
-        return data.strip() or None
-    if isinstance(data, dict):
+        candidate = data.strip() or None
+    elif isinstance(data, dict):
         raw_s = (data.get("session_string") or data.get("session") or "").strip()
-        return raw_s or None
-    if isinstance(data, list) and data and isinstance(data[0], str):
-        return data[0].strip() or None
-    return None
+        if raw_s:
+            candidate = raw_s
+        elif "dc_id" in data and "auth_key" in data:
+            # Pyrogram JSON خام (dc_id + auth_key) بلا غلاف session/session_string.
+            return pyrogram_json_to_telethon(data)
+    elif isinstance(data, list) and data and isinstance(data[0], str):
+        candidate = data[0].strip() or None
+    if not candidate:
+        return None
+    return _normalize_session_candidate(candidate) or candidate
 
 
 def _parse_sqlite_session(raw_bytes: bytes):
@@ -228,11 +272,13 @@ def _parse_sqlite_session(raw_bytes: bytes):
 
 
 def _parse_plain_token(raw_text: str):
-    """يبحث عن أول سطر طويل بلا مسافات يُحتمل أنه StringSession خام."""
+    """يبحث عن أول سطر طويل بلا مسافات يُحتمل أنه جلسة (Telethon خام، hex:dc،
+    أو Pyrogram)، ويُعيده بعد توحيده لصيغة Telethon StringSession صالحة."""
     for line in (raw_text or "").splitlines():
         candidate = line.strip()
         if candidate and " " not in candidate and len(candidate) > 100:
-            return candidate
+            normalized = _normalize_session_candidate(candidate)
+            return normalized or candidate
     return None
 
 
