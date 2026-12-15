@@ -311,7 +311,10 @@ from telethon.tl.functions.contacts import ResolveUsernameRequest
 from telethon.tl.functions.photos import UploadProfilePhotoRequest
 import pyotp
 
+import sys as _logging_sys
+
 logging.basicConfig(
+    stream=_logging_sys.stdout,
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
 )

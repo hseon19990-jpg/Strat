@@ -565,7 +565,7 @@ def main():
         if isinstance(err, (Forbidden, BadRequest)):
             logger.warning(f"⚠️ Telegram API error (ignored): {err}")
             return
-        logger.error(f"❌ خطأ غير متوقع:\n{traceback.format_exc()}")
+        logger.error("❌ خطأ غير متوقع", exc_info=(type(err), err, err.__traceback__))
 
     app.add_error_handler(error_handler)
     app.post_init = post_init
