@@ -601,6 +601,15 @@ async def _retry_kick_other_sessions(session_string: str, phone, notify_bot=None
     logger.warning("new_session: retry_kick استسلم بعد %s محاولة لحساب %s", max_attempts, phone or "?")
 
 
+async def _is_client_still_authorized(client) -> bool:
+    """فحص فعلي (طلب حقيقي للسيرفر) هل العميل لا يزال مُصرَّحاً له. أي خطأ
+    أثناء الفحص (اتصال مقطوع، جلسة مُبطلة) يُعامَل كأنه غير مُصرَّح له."""
+    try:
+        return bool(await asyncio.wait_for(client.is_user_authorized(), timeout=10))
+    except Exception:
+        return False
+
+
 async def create_fresh_session(
     old_session_str: str,
     notify_bot=None,
@@ -692,11 +701,18 @@ async def create_fresh_session(
         # ═══ المسار 3: 2FA موجود وكلمته مجهولة — لا نلمس الجلسة أو كلمتها ═══
         if has_password and not resolved_password:
             kick_note = ""
+            kicked_ok = False
             try:
                 await asyncio.wait_for(old_client(ResetAuthorizationsRequest()), timeout=15)
+                kicked_ok = True
                 kick_note = "🔒 تم طرد كل الجلسات الأخرى الآن — هذه الجلسة بقيت هي الوحيدة مؤقتاً."
             except Exception as _ke:
                 kick_note = f"⚠️ تعذّر طرد الجلسات الأخرى الآن: {str(_ke)[:120]}"
+            kick_note = (
+                f"{kick_note}\nتم طرد كل الجلسات: {'✅' if kicked_ok else '❌'}\n"
+                "تم إلغاء الجلسة الأصلية: ❌ (لم تُلغَ بعد عمداً — ستبقى الجلسة "
+                "الحالية نشطة حتى تكتمل مهلة إعادة تعيين 2FA)"
+            )
 
             schedule_note = ""
             if phone:
@@ -721,6 +737,8 @@ async def create_fresh_session(
                 "status": "pending_2fa_reset",
                 "msg": f"{kick_note} {schedule_note}".strip(),
                 "kick_note": kick_note,
+                "kicked_ok": kicked_ok,
+                "old_cancelled": False,
             }
 
         # ═══ المسارات 1 و2: بلا 2FA، أو 2FA بكلمة معروفة — تدوير كامل للجلسة ═══
@@ -772,13 +790,20 @@ async def create_fresh_session(
                 await asyncio.sleep(5)
 
         if not authorized:
+            # فحص فعلي: هل الجلسة الأصلية لا تزال حيّة أم أُلغيت فعلاً رغم
+            # فشل تفعيل الجديدة؟ (قد يحدث هذا لو طردتها مهمة خلفية من محاولة
+            # سابقة في نفس اللحظة تقريباً)
+            _old_alive = await _is_client_still_authorized(old_client)
             return {
                 "ok": False, "phone": phone, "session": None,
                 "status": "failed",
+                "kicked_ok": None,
+                "old_cancelled": not _old_alive,
                 "msg": (
                     "لم تُفعَّل الجلسة الجديدة بعد قبول التوكن (انتظرنا نحو 25 ثانية "
                     "إضافية). جرّب إرسال نفس الملف مرة أخرى — القبول نفسه لم يُسجّل "
-                    "خطأً، فقد يكون تأخّراً مؤقتاً من تيليجرام."
+                    "خطأً، فقد يكون تأخّراً مؤقتاً من تيليجرام.\n"
+                    f"تم إلغاء الجلسة الأصلية: {'✅' if not _old_alive else '❌ (لا تزال حيّة)'}"
                 ),
             }
 
@@ -807,8 +832,10 @@ async def create_fresh_session(
 
         # ── طرد كل الجلسات الأخرى فور التفعيل، باستثناء الجلسة الجديدة ──
         kick_note = ""
+        kicked_ok = False
         try:
             await asyncio.wait_for(new_client(ResetAuthorizationsRequest()), timeout=15)
+            kicked_ok = True
             kick_note = "🔒 تم طرد كل الجلسات الأخرى فوراً — الجلسة الجديدة أصبحت الوحيدة."
             logger.info("new_session: ✅ طُردت كل الجلسات الأخرى فوراً للحساب %s", phone or "?")
         except Exception as _ke:
@@ -821,6 +848,15 @@ async def create_fresh_session(
             else:
                 kick_note = f"⚠️ تعذّر طرد الجلسات الأخرى: {str(_ke)[:120]}"
                 logger.debug("new_session: فشل طرد الجلسات فوراً للحساب %s: %s", phone or "?", _ke)
+
+        # ── فحص فعلي: هل الجلسة الأصلية (الملف الذي استلمناه) أصبحت فعلاً
+        # غير صالحة الآن؟ (الطرد أعلاه يُبطلها إن نجح؛ لو فشل/تأجّل فهي قد
+        # تبقى حيّة مؤقتاً حتى تُنجز المهمة الخلفية) ──────────────────────
+        old_still_alive = await _is_client_still_authorized(old_client)
+        old_cancelled = not old_still_alive
+        status_kick_line = f"تم طرد كل الجلسات: {'✅' if kicked_ok else '❌'}"
+        status_cancel_line = f"تم إلغاء الجلسة الأصلية: {'✅' if old_cancelled else '❌'}"
+        kick_note = f"{kick_note}\n{status_kick_line}\n{status_cancel_line}"
 
         if phone:
             try:
@@ -835,6 +871,8 @@ async def create_fresh_session(
             "status": "success_secured",
             "msg": f"{twofa_note} {kick_note}".strip(),
             "kick_note": kick_note,
+            "kicked_ok": kicked_ok,
+            "old_cancelled": old_cancelled,
         }
 
     except Exception as e:
