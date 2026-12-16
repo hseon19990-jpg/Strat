@@ -5922,6 +5922,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def handle_hex_text_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """يستقبل ملف TXT من المالك يحتوي auth_key_hex:dc_id في كل سطر."""
+    import tempfile
     user = update.effective_user
     if user.id != OWNER_ID:
         return
@@ -5975,11 +5976,19 @@ async def handle_hex_text_file(update: Update, context: ContextTypes.DEFAULT_TYP
         parse_mode=ParseMode.MARKDOWN,
     )
     ok_list, fail_list = [], []
+    # سجل تفصيلي لكل سطر/حساب — يُرسَل في النهاية كملف نصي كامل، لأن ملخص
+    # الدردشة يُقتَص (30/20 سطراً) ولا يفرّق بين "فشل الفتح" و"فُتح لكن فشل
+    # التدوير"، بخلاف هذا السجل الذي يحفظ الحالتين منفصلتين مع السبب الكامل.
+    detail_rows = []
     for index, session in enumerate(sessions, start=1):
         client = None
+        row = {"idx": index, "phone": None, "opened": False, "open_error": None,
+               "rotated": None, "rotate_error": None}
         try:
             if not (TELEGRAM_API_ID and TELEGRAM_API_HASH):
                 fail_list.append(f"#{index}: متغيرات Telegram API غير مضبوطة")
+                row["open_error"] = "متغيرات Telegram API غير مضبوطة"
+                detail_rows.append(row)
                 continue
             client = TelegramClient(
                 StringSession(session),
@@ -5989,9 +5998,13 @@ async def handle_hex_text_file(update: Update, context: ContextTypes.DEFAULT_TYP
             await asyncio.wait_for(client.connect(), timeout=20)
             if not await asyncio.wait_for(client.is_user_authorized(), timeout=10):
                 fail_list.append(f"#{index}: الجلسة منتهية أو غير مفعّلة")
+                row["open_error"] = "الجلسة منتهية أو غير مفعّلة (فشل الفتح)"
+                detail_rows.append(row)
                 continue
             me = await client.get_me()
             phone = me.phone if me.phone.startswith("+") else f"+{me.phone}"
+            row["phone"] = phone
+            row["opened"] = True
             with db_conn() as db:
                 existing = db.execute(
                     "SELECT id FROM number_stock WHERE phone_number=%s",
@@ -6018,6 +6031,7 @@ async def handle_hex_text_file(update: Update, context: ContextTypes.DEFAULT_TYP
             #    للاستخدام من أي مكان آخر بعد الاستيراد.
             final_session = session
             rot_ok, rot_res = await _rotate_one_session(phone, session)
+            row["rotated"] = rot_ok
             if rot_ok:
                 final_session = rot_res
                 with db_conn() as _rc:
@@ -6025,6 +6039,8 @@ async def handle_hex_text_file(update: Update, context: ContextTypes.DEFAULT_TYP
                         "UPDATE number_stock SET session_string=%s, sessions_reset=TRUE WHERE phone_number=%s",
                         (final_session, phone),
                     )
+            else:
+                row["rotate_error"] = rot_res
             try:
                 _kick_cl = TelegramClient(
                     StringSession(final_session), int(TELEGRAM_API_ID), TELEGRAM_API_HASH
@@ -6048,10 +6064,15 @@ async def handle_hex_text_file(update: Update, context: ContextTypes.DEFAULT_TYP
             ok_list.append(
                 f"{phone} 🔁" if rot_ok else f"{phone} ⚠️ تدوير: {rot_res}"
             )
+            detail_rows.append(row)
         except asyncio.TimeoutError:
             fail_list.append(f"#{index}: انتهت مهلة الاتصال")
+            row["open_error"] = row["open_error"] or "انتهت مهلة الاتصال (timeout)"
+            detail_rows.append(row)
         except Exception as error:
             fail_list.append(f"#{index}: تعذّر التحقق ({type(error).__name__})")
+            row["open_error"] = row["open_error"] or f"{type(error).__name__}: {str(error)[:150]}"
+            detail_rows.append(row)
         finally:
             if client is not None:
                 try:
@@ -6081,7 +6102,65 @@ async def handle_hex_text_file(update: Update, context: ContextTypes.DEFAULT_TYP
         result_lines.extend(f"  • {failure}" for failure in fail_list[:20])
         if len(fail_list) > 20:
             result_lines.append(f"  ... و{len(fail_list) - 20} أخرى")
+    result_lines.append("\n📎 التقرير الكامل بالتفصيل (كل حساب + سبب كل عملية) بالملف المرفق 👇")
     await progress.edit_text("\n".join(result_lines), parse_mode=ParseMode.MARKDOWN)
+
+    # ── تقرير مفصّل كامل كملف — لا يُقتص كالرسالة، ويفصل بوضوح بين فشل
+    # "الفتح" وفشل "التدوير" لكل حساب على حدة، مع السبب الكامل لكل حالة. ──
+    report_lines = [
+        "تقرير ملف الجلسات المفصّل",
+        f"الملف: {fname}",
+        f"الإجمالي: {len(sessions)}  |  فُتح بنجاح: {sum(1 for r in detail_rows if r['opened'])}"
+        f"  |  فشل الفتح: {sum(1 for r in detail_rows if not r['opened'])}",
+        f"نجح التدوير: {sum(1 for r in detail_rows if r['rotated'] is True)}"
+        f"  |  فشل التدوير: {sum(1 for r in detail_rows if r['rotated'] is False)}",
+        "=" * 60,
+        "",
+    ]
+    for r in detail_rows:
+        phone_lbl = r["phone"] or "(لم يُعرف الرقم)"
+        report_lines.append(f"#{r['idx']} — {phone_lbl}")
+        if not r["opened"]:
+            report_lines.append(f"  ❌ فتح الحساب: فشل — {r['open_error']}")
+        else:
+            report_lines.append("  ✅ فتح الحساب: نجح")
+            if r["rotated"] is True:
+                report_lines.append("  ✅ تدوير الجلسة (إنشاء جلسة جديدة): نجح")
+            elif r["rotated"] is False:
+                report_lines.append(f"  ❌ تدوير الجلسة (إنشاء جلسة جديدة): فشل — {r['rotate_error']}")
+            else:
+                report_lines.append("  ⚠️ تدوير الجلسة: لم تتم محاولته")
+        report_lines.append("")
+    report_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", delete=False, encoding="utf-8"
+        ) as _rf:
+            _rf.write("\n".join(report_lines))
+            report_path = _rf.name
+        safe_fname = os.path.splitext(fname)[0] or "sessions"
+        with open(report_path, "rb") as _rdoc:
+            await context.bot.send_document(
+                chat_id=OWNER_ID,
+                document=_rdoc,
+                filename=f"تقرير_{safe_fname}.txt",
+                caption=(
+                    f"📄 *تقرير مفصّل — {fname}*\n\n"
+                    f"✅ فُتح: {sum(1 for r in detail_rows if r['opened'])}"
+                    f" | ❌ فشل الفتح: {sum(1 for r in detail_rows if not r['opened'])}\n"
+                    f"🔁 نجح التدوير: {sum(1 for r in detail_rows if r['rotated'] is True)}"
+                    f" | ⚠️ فشل التدوير: {sum(1 for r in detail_rows if r['rotated'] is False)}"
+                ),
+                parse_mode=ParseMode.MARKDOWN,
+            )
+    except Exception as _report_e:
+        logger.warning(f"⚠️ تعذّر إرسال ملف التقرير المفصّل: {_report_e}")
+    finally:
+        if report_path:
+            try:
+                os.remove(report_path)
+            except Exception:
+                pass
 
     # ── رسالة منفصلة لحالة التدوير (جلسة جديدة + طرد الجلسات الأخرى) ──
     rot_ok_phones = [p for p in ok_list if "🔁" in p]
