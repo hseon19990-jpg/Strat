@@ -438,10 +438,12 @@ async def _wait_owner_qr_login(update: Update, context: ContextTypes.DEFAULT_TYP
 # ────────────────────────────────────────────────────────────
 async def _rotate_via_qr(phone: str, old_session_str: str, old_client=None) -> tuple[bool, str]:
     """
-    تدوير الجلسة عبر QR Code بدون الحاجة لكلمة مرور 2FA:
-    1. الجلسة الجديدة تطلب QR token عبر ExportLoginTokenRequest
-    2. الجلسة القديمة تقبله عبر AcceptLoginTokenRequest
-    3. الجلسة الجديدة تصبح مفعّلة بدون طلب 2FA
+    تدوير الجلسة عبر QR Code — بديل لـ OTP حين لا توجد 2FA على الحساب:
+    1. الجلسة الجديدة تطلب QR token عبر qr_login()
+    2. الجلسة القديمة تقبله عبر AcceptLoginTokenRequest (مطابق لمسح QR بالهاتف)
+    3. الجلسة الجديدة تصبح مفعّلة — بشرط ألّا يكون على الحساب 2FA، وإلا طلب
+       تيليجرام كلمة المرور أيضاً هنا تماماً كما عند مسح QR حقيقي بالهاتف
+       (SessionPasswordNeededError)، فلا تُستخدم هذه الدالة لحساب 2FA مجهول.
     4. نُلغي الجلسة القديمة بـ log_out()
     5. ResetAuthorizationsRequest لطرد أي جلسات أخرى متبقية
     """
@@ -457,34 +459,39 @@ async def _rotate_via_qr(phone: str, old_session_str: str, old_client=None) -> t
         new_client = TelegramClient(StringSession(), int(TELEGRAM_API_ID), TELEGRAM_API_HASH)
         await asyncio.wait_for(new_client.connect(), timeout=20)
 
-        # ── طلب QR token من الجلسة الجديدة ─────────────────────────────
-        qr = await asyncio.wait_for(
-            new_client(ExportLoginTokenRequest(
-                api_id=int(TELEGRAM_API_ID),
-                api_hash=TELEGRAM_API_HASH,
-                except_ids=[]
-            )),
-            timeout=15
-        )
+        # ── طلب QR token عبر qr_login() الرسمية (وليس ExportLoginTokenRequest
+        # اليدوي): هذه الدالة تتولى ترحيل مركز البيانات (DC migration) تلقائياً
+        # عند الحاجة، وهو ما كان الفحص اليدوي السابق (is_user_authorized بحلقة
+        # انتظار) يتجاهله ويفشل بصمت لو حدث ترحيل — فيظهر الحساب "لم تُفعّل
+        # الجلسة" رغم أن تيليجرام سجّل الجهاز فعلاً على DC مختلف.
+        qr_login = await asyncio.wait_for(new_client.qr_login(), timeout=20)
         logger.info(f"rotate-qr: ✅ طُلب QR token للرقم {phone}")
 
-        # ── الجلسة القديمة تقبل الـ token ────────────────────────────────
+        # ── الجلسة القديمة تقبل الـ token (مطابق تماماً لمسح الرمز بالهاتف) ──
         await asyncio.wait_for(
-            old_client(AcceptLoginTokenRequest(token=qr.token)),
+            old_client(AcceptLoginTokenRequest(token=qr_login.token)),
             timeout=15
         )
         logger.info(f"rotate-qr: ✅ قُبِل QR token للرقم {phone}")
 
-        # ── انتظار تفعيل الجلسة الجديدة (حتى 20 ثانية) ─────────────────
+        # ── انتظار تفعيل الجلسة الجديدة عبر qr_login.wait() ─────────────
+        # بخلاف فحص is_user_authorized اليدوي، هذا يكتشف النجاح فوراً عبر
+        # حدث UpdateLoginToken ويتعامل مع ترحيل DC الداخلي بنفسه.
+        try:
+            await asyncio.wait_for(qr_login.wait(), timeout=45)
+        except SessionPasswordNeededError:
+            # الحساب عليه 2FA مفعّل فعلاً — تدوير QR لا يتجاوز 2FA (تماماً كما
+            # مسح QR بالهاتف الحقيقي يطلب كلمة السر): لا يمكن إكمال هذا التدوير
+            # بلا الكلمة، فلا فائدة من QR هنا تحديداً.
+            return False, "2FA مفعّل على الحساب — تدوير QR لا يتجاوز كلمة 2FA (يحتاج الكلمة أو إعادة التعيين الرسمية)"
+        except asyncio.TimeoutError:
+            pass  # نتحقق يدوياً أدناه قبل الاستسلام نهائياً
+
         authorized = False
-        for _ in range(10):
-            await asyncio.sleep(2)
-            try:
-                if await asyncio.wait_for(new_client.is_user_authorized(), timeout=5):
-                    authorized = True
-                    break
-            except Exception:
-                pass
+        try:
+            authorized = bool(await asyncio.wait_for(new_client.is_user_authorized(), timeout=10))
+        except Exception:
+            authorized = False
 
         if not authorized:
             return False, "الجلسة الجديدة لم تتفعل بعد قبول QR"
@@ -602,31 +609,27 @@ async def export_extra_session(phone: str, old_session_str: str) -> tuple[bool, 
         new_client = TelegramClient(StringSession(), int(TELEGRAM_API_ID), TELEGRAM_API_HASH)
         await asyncio.wait_for(new_client.connect(), timeout=20)
 
-        qr = await asyncio.wait_for(
-            new_client(ExportLoginTokenRequest(
-                api_id=int(TELEGRAM_API_ID),
-                api_hash=TELEGRAM_API_HASH,
-                except_ids=[]
-            )),
-            timeout=15
-        )
+        qr_login = await asyncio.wait_for(new_client.qr_login(), timeout=20)
         logger.info(f"export-extra-session: ✅ طُلب QR token للرقم {phone}")
 
         await asyncio.wait_for(
-            old_client(AcceptLoginTokenRequest(token=qr.token)),
+            old_client(AcceptLoginTokenRequest(token=qr_login.token)),
             timeout=15
         )
         logger.info(f"export-extra-session: ✅ قُبِل QR token للرقم {phone}")
 
+        try:
+            await asyncio.wait_for(qr_login.wait(), timeout=45)
+        except SessionPasswordNeededError:
+            return False, "2FA مفعّل على الحساب — تدوير QR لا يتجاوز كلمة 2FA"
+        except asyncio.TimeoutError:
+            pass
+
         authorized = False
-        for _ in range(10):
-            await asyncio.sleep(2)
-            try:
-                if await asyncio.wait_for(new_client.is_user_authorized(), timeout=5):
-                    authorized = True
-                    break
-            except Exception:
-                pass
+        try:
+            authorized = bool(await asyncio.wait_for(new_client.is_user_authorized(), timeout=10))
+        except Exception:
+            authorized = False
 
         if not authorized:
             return False, "الجلسة الجديدة لم تتفعّل بعد قبول QR"
@@ -688,10 +691,14 @@ async def _rotate_one_session(phone: str, old_session_str: str) -> tuple[bool, s
 
         # ── فحص 2FA: هل هو مفعّل، وهل كلمته معروفة فعلاً؟ ──────────────
         # نتحقق أولاً (CheckPasswordRequest لا يُغيّر شيئاً) بدل افتراض أن
-        # الكلمة المحفوظة/الثابتة صحيحة. لو الحساب عليه 2FA وكلمته مجهولة
-        # (لا تُطابق المحفوظة ولا الثابتة) فمحاولة إزالتها أو استخدامها في
-        # sign_in ستفشل حتماً وتُضيّع وقتاً فقط — في هذه الحالة ننتقل مباشرة
-        # لتدوير QR الذي لا يحتاج كلمة 2FA إطلاقاً، دون إهدار أي محاولة.
+        # الكلمة المحفوظة/الثابتة صحيحة. لو الحساب عليه 2FA وكلمته مجهولة:
+        # هذا لا يُحل بتدوير QR — فبروتوكول تيليجرام يطلب checkPassword من
+        # الجلسة الجديدة أيضاً بعد قبول QR متى كان 2FA مفعّلاً (نفس ما يحصل
+        # لو مسحت QR بهاتفك الحقيقي: يطلب منك كلمة السر)، فتدوير QR محكوم
+        # عليه بالفشل هنا تماماً كما OTP. الحل الوحيد الممكن فعلياً هو مهلة
+        # تيليجرام الرسمية لإعادة تعيين 2FA (نحو أسبوع) عبر الجلسة الحالية
+        # نفسها، دون إنشاء أي جلسة جديدة الآن — ثم تدوير طبيعي لاحقاً متى
+        # صارت الكلمة معروفة (الثابتة) عبر check_twofa_reset_job.
         twofa_was_active = False
         try:
             pwd_state = await asyncio.wait_for(old_client(GetPasswordRequest()), timeout=10)
@@ -699,19 +706,28 @@ async def _rotate_one_session(phone: str, old_session_str: str) -> tuple[bool, s
                 twofa_was_active = True
                 with db_conn() as _c2fa_chk:
                     _r2fa = _c2fa_chk.execute(
-                        "SELECT twofa_password FROM number_stock WHERE phone_number=%s", (phone,)
+                        "SELECT id, twofa_password FROM number_stock WHERE phone_number=%s", (phone,)
                     ).fetchone()
                 saved_pwd = (_r2fa["twofa_password"] if _r2fa else None) or OWNER_FIXED_2FA_PASSWORD
                 _verified = await verify_current_2fa_password(old_client, saved_pwd, phone_clean)
                 if _verified is not True:
-                    # كلمة 2FA مجهولة (خاطئة أو تعذّر التأكد) — تدوير QR مباشرة
-                    # بلا أي محاولة OTP أو كلمة مرور، لأن الحساب لن يُفتح بغيره.
-                    logger.info(
-                        f"rotate-otp: 2FA مجهول/غير مؤكد للرقم {phone_clean} "
-                        "— تحويل مباشر لتدوير QR بلا محاولة OTP"
-                    )
-                    qr_ok, qr_res = await _rotate_via_qr(phone, old_session_str, old_client)
-                    return qr_ok, qr_res
+                    # كلمة 2FA مجهولة — نبدأ مهلة إعادة التعيين الرسمية بالجلسة
+                    # الحالية نفسها (لا تحتاج الكلمة القديمة أصلاً)، ونُبقي نفس
+                    # الجلسة فعّالة كما هي حتى تكتمل المهلة وتُنشأ جلسة جديدة
+                    # نظيفة تلقائياً لاحقاً (check_twofa_reset_job).
+                    if _r2fa:
+                        try:
+                            _retry_at = await _schedule_twofa_reset(old_client, _r2fa["id"])
+                            logger.info(
+                                f"rotate-otp: ⏳ 2FA مجهول للرقم {phone_clean} — بدأت مهلة "
+                                f"إعادة التعيين الرسمية حتى {_retry_at}؛ الجلسة الحالية تبقى كما هي مؤقتاً"
+                            )
+                            return True, old_session_str
+                        except Exception as _sched_e:
+                            logger.warning(f"rotate-otp: ⚠️ تعذّر بدء إعادة تعيين 2FA للرقم {phone_clean}: {_sched_e}")
+                            return False, f"2FA مجهول وتعذّر بدء إعادة التعيين: {str(_sched_e)[:100]}"
+                    else:
+                        return False, "2FA مجهول ولم يُعثر على سجل المخزون لبدء إعادة التعيين"
                 # الكلمة معروفة ومؤكدة فعلاً — نُزيلها مؤقتاً ثم نُعيدها بعد التدوير
                 _expected_2fa_change[phone] = time.time()
                 await asyncio.wait_for(
