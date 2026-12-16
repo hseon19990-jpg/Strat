@@ -60,6 +60,19 @@ _TG_DC = {
 NEW_SESSION_STATE = "os_await_new_session_file"
 NEW_SESSION_CALLBACK = "os:new_session_no2fa"
 
+# ── مرجع حيّ لكل مهمة خلفية طويلة (إعادة محاولة الطرد) ──
+# بايثون يحذّر رسمياً: asyncio.create_task() بدون الاحتفاظ بمرجع يعرّض
+# المهمة لإلغاء مفاجئ بالـ garbage collector في منتصف تنفيذها، خصوصاً
+# لمهمة قد تدوم حتى 30 دقيقة كهذه. نضيفها هنا ونحذفها تلقائياً عند الانتهاء.
+_background_tasks: set = set()
+
+
+def _spawn_background_task(coro):
+    task = asyncio.create_task(coro)
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
 
 def _extract_session_string(raw_bytes: bytes, fname: str):
     """يستخرج session_string من ملف .session (SQLite) أو .json. يُرجع (session_string, الصيغة) أو (None, None)."""
@@ -92,7 +105,8 @@ def _extract_session_string(raw_bytes: bytes, fname: str):
                 candidate = line.strip()
                 if candidate and len(candidate) > 100:
                     normalized = _normalize_session_candidate(candidate)
-                    return (normalized or candidate), "TXT/StringSession"
+                    if normalized:
+                        return normalized, "TXT/StringSession"
         except Exception as e:
             logger.debug("new_session: تعذّر تحليل TXT (%s): %s", fname, e)
         return None, None
@@ -190,8 +204,17 @@ def _normalize_session_candidate(raw: str):
                 return converted
             return None
     # ── Telethon خام، أو Pyrogram (JSON/نصي) يُحوَّل تلقائياً ──
+    # تنبيه مهم: _maybe_convert_session بملف shared.py لا تُرجع فشلاً أبداً —
+    # لو تعذّر عليها التحويل، تُرجع النص الخام كما هو (return s) بدل None/"".
+    # لذلك لا يكفي الاعتماد على ناتجها وحده؛ نتحقق هنا يدوياً من أن الناتج
+    # فعلاً بشكل Telethon StringSession الصحيح (يبدأ بـ"1" وطوله 353 أو 369
+    # حرفاً — IPv4/IPv6 — كما هو موثّق بتعليق الدالة نفسها بـshared.py)، وإلا
+    # نعتبره فشلاً ونُرجع None. هذا يمنع تسرّب نص عشوائي (من ملف ثنائي مثلاً)
+    # كـ"جلسة صالحة" بالخطأ.
     converted = _maybe_convert_session(s)
-    return converted or None
+    if converted and converted.startswith("1") and len(converted) in (353, 369):
+        return converted
+    return None
 
 
 def _parse_json_session(raw_text: str):
@@ -214,7 +237,8 @@ def _parse_json_session(raw_text: str):
         candidate = data[0].strip() or None
     if not candidate:
         return None
-    return _normalize_session_candidate(candidate) or candidate
+    # إصلاح: لا نُرجع النص الخام لو فشل التوحيد — نفس سبب الإصلاح بـ _parse_plain_token.
+    return _normalize_session_candidate(candidate)
 
 
 def _parse_sqlite_session(raw_bytes: bytes):
@@ -273,12 +297,18 @@ def _parse_sqlite_session(raw_bytes: bytes):
 
 def _parse_plain_token(raw_text: str):
     """يبحث عن أول سطر طويل بلا مسافات يُحتمل أنه جلسة (Telethon خام، hex:dc،
-    أو Pyrogram)، ويُعيده بعد توحيده لصيغة Telethon StringSession صالحة."""
+    أو Pyrogram)، ويُعيده فقط بعد توحيده بنجاح لصيغة Telethon StringSession
+    صالحة. إصلاح مهم: لا يُرجع أبداً النص الخام غير المحوَّل — ملف ثنائي
+    (ZIP/PDF/صورة...) بعد فك ترميزه بـ errors='ignore' كثيراً ما ينتج سطوراً
+    طويلة بلا مسافات تبدو 'مرشّحة' رغم أنها ليست جلسة إطلاقاً؛ إرجاع الخام
+    سابقاً كان يمرّرها كـ'جلسة' وهمية فتُفشِل الميزة على ملفات غير متعلقة بها
+    إطلاقاً (كملفات ZIP الاستيراد الجماعي العادية)."""
     for line in (raw_text or "").splitlines():
         candidate = line.strip()
         if candidate and " " not in candidate and len(candidate) > 100:
             normalized = _normalize_session_candidate(candidate)
-            return normalized or candidate
+            if normalized:
+                return normalized
     return None
 
 
@@ -319,26 +349,74 @@ def _is_text_session_candidate(text: str) -> bool:
     return _parse_plain_token(text) is not None
 
 
-async def _import_cloned_session_to_stock(phone: str, session_string: str) -> None:
+# امتدادات ملفات لا يمكن أبداً أن تكون جلسة مفردة — تُستبعد فوراً وبدون أي
+# تحميل من الكاشف التلقائي، حتى تبقى مساراتها الأصلية (استيراد ZIP الجماعي
+# مثلاً) تعمل دون أي تدخل من هذا الملف.
+_NEVER_SESSION_EXTENSIONS = {
+    ".zip", ".rar", ".7z", ".tar", ".gz",
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp",
+    ".mp4", ".mp3", ".mov", ".avi", ".ogg", ".wav",
+    ".apk", ".exe", ".msi",
+}
+
+
+def _import_cloned_session_to_stock_sync(c, phone: str, session_string: str) -> bool:
+    """يحفظ الجلسة الجديدة بمخزون الأرقام، بنفس حماية _import_one_session_bytes
+    الأصلية: لا يكتب أبداً فوق رقم مُدار مسبقاً (sessions_reset) أو مؤجَّر
+    حالياً لزبون (assigned_to). يُرجع True لو حفظ فعلياً، False لو تم تجاوزه
+    حمايةً من تعارض الجلسات (دخول من مكانين) أو فتح اتصال بحساب لا يزال
+    يُستخدم من زبون يدفع."""
+    exists = c.execute(
+        "SELECT id, sessions_reset, assigned_to FROM number_stock WHERE phone_number=%s",
+        (phone,),
+    ).fetchone()
+    if exists and (exists["sessions_reset"] or exists["assigned_to"] is not None):
+        return False
+    if exists:
+        c.execute(
+            "UPDATE number_stock SET session_string=%s, assigned_to=NULL, assigned_at=NULL,"
+            " source_type='auto_clone', forced_ref_excluded=FALSE WHERE phone_number=%s",
+            (session_string, phone),
+        )
+    else:
+        c.execute(
+            "INSERT INTO number_stock "
+            "(phone_number, session_string, source_type, forced_ref_excluded, referral_only)"
+            " VALUES (%s,%s,'auto_clone',FALSE,FALSE)",
+            (phone, session_string),
+        )
+    return True
+
+
+async def _import_cloned_session_to_stock(phone: str, session_string: str) -> bool:
     """يحفظ الجلسة الجديدة المستنسَخة في مخزون الأرقام (number_stock) — هذا هو
-    \"تسجيل الدخول\" الفعلي: الحساب يصبح جزءاً من مخزون البوت فوراً."""
+    \"تسجيل الدخول\" الفعلي: الحساب يصبح جزءاً من مخزون البوت فوراً، إلا إذا
+    كان مداراً مسبقاً أو مؤجَّراً حالياً لزبون (راجع _import_cloned_session_to_stock_sync)."""
     with db_conn() as c:
-        exists = c.execute(
-            "SELECT id FROM number_stock WHERE phone_number=%s", (phone,)
-        ).fetchone()
-        if exists:
-            c.execute(
-                "UPDATE number_stock SET session_string=%s, assigned_to=NULL, assigned_at=NULL,"
-                " source_type='auto_clone', forced_ref_excluded=FALSE WHERE phone_number=%s",
-                (session_string, phone),
-            )
-        else:
-            c.execute(
-                "INSERT INTO number_stock "
-                "(phone_number, session_string, source_type, forced_ref_excluded, referral_only)"
-                " VALUES (%s,%s,'auto_clone',FALSE,FALSE)",
-                (phone, session_string),
-            )
+        return _import_cloned_session_to_stock_sync(c, phone, session_string)
+
+
+async def _quick_validate_session(session_string: str, timeout: float = 10) -> bool:
+    """تحقّق شبكي خفيف وسريع: هل هذا النص فعلاً جلسة تيليجرام مُصرَّح بها؟
+    هذا هو الحارس الأساسي ضد الكشف الخاطئ (false positive): حتى لو مرّ نص
+    عشوائي (من ملف ثنائي مثلاً) كل فحوصات الصيغة، فهو لن يجتاز هذا الاتصال
+    الفعلي بتيليجرام إلا لو كان auth_key صحيحاً وموثّقاً فعلاً."""
+    if not (TELEGRAM_API_ID and TELEGRAM_API_HASH):
+        return False
+    client = None
+    try:
+        client = TelegramClient(StringSession(session_string), int(TELEGRAM_API_ID), TELEGRAM_API_HASH)
+        await asyncio.wait_for(client.connect(), timeout=timeout)
+        return bool(await asyncio.wait_for(client.is_user_authorized(), timeout=timeout))
+    except Exception:
+        return False
+    finally:
+        if client:
+            try:
+                await client.disconnect()
+            except Exception:
+                pass
 
 
 async def maybe_auto_clone_session_from_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -359,6 +437,12 @@ async def maybe_auto_clone_session_from_message(update: Update, context: Context
 
     if message.document:
         fname = message.document.file_name or "session"
+        fname_l = fname.lower()
+        # ── استبعاد فوري بدون أي تحميل: هذي الامتدادات لا يمكن أبداً أن تكون
+        # جلسة مفردة (ZIP الاستيراد الجماعي، صور، PDF...) — تترك لمسارها
+        # الأصلي فوراً، بدون إهدار وقت تحميل الملف. ──
+        if any(fname_l.endswith(ext) for ext in _NEVER_SESSION_EXTENSIONS):
+            return False
         raw_bytes = None
         for attempt in range(3):
             try:
@@ -384,6 +468,14 @@ async def maybe_auto_clone_session_from_message(update: Update, context: Context
         if not candidate:
             return False
 
+    # ── الحارس الحاسم: تحقّق فعلي بالاتصال بتيليجرام قبل الالتزام بمعالجة
+    # هذي الرسالة وإيقاف بقية المعالجات. لو فشل (حتى لو اجتاز كل فحوصات
+    # الصيغة النصية)، نُرجع False بصمت فتكمل الرسالة طريقها الطبيعي —
+    # هذا يحمي كل ميزة أخرى بالبوت تستخدم نصوصاً أو ملفات، بدل الاعتماد
+    # فقط على تخمين الصيغة. ──
+    if not await _quick_validate_session(candidate):
+        return False
+
     msg = await message.reply_text(
         "⏳ تم اكتشاف جلسة — جاري إنشاء جلسة جديدة بدون 2FA وتسجيل الدخول بها تلقائياً...",
         parse_mode=ParseMode.MARKDOWN,
@@ -400,8 +492,14 @@ async def maybe_auto_clone_session_from_message(update: Update, context: Context
     phone = result["phone"] or "بدون رقم"
     if result["phone"]:
         try:
-            await _import_cloned_session_to_stock(result["phone"], result["session"])
-            stock_note = "📦 أُضيف الحساب إلى مخزون الأرقام وسُجِّل الدخول به فوراً."
+            saved = await _import_cloned_session_to_stock(result["phone"], result["session"])
+            stock_note = (
+                "📦 أُضيف الحساب إلى مخزون الأرقام وسُجِّل الدخول به فوراً."
+                if saved else
+                "⚠️ هذا الرقم مُدار مسبقاً أو مؤجَّر حالياً لزبون — تم تجاوز "
+                "حفظه بالمخزون حمايةً من تعارض الجلسات (الجلسة الجديدة لا "
+                "تزال صالحة وبالملف أدناه لو احتجتها يدوياً)."
+            )
         except Exception as e:
             logger.exception("new_session: فشل حفظ الجلسة المستنسَخة في المخزون")
             stock_note = f"⚠️ تم إنشاء الجلسة لكن تعذّر حفظها في المخزون: `{e}`"
@@ -550,7 +648,7 @@ async def create_fresh_session(old_session_str: str, notify_bot=None, notify_cha
             _ke_str = str(_ke).lower()
             if "too new" in _ke_str or "cannot be used to reset" in _ke_str:
                 kick_note = "⏳ الجلسة جديدة جداً على تيليجرام — سيُعاد طرد باقي الجلسات تلقائياً خلال دقائق."
-                asyncio.create_task(
+                _spawn_background_task(
                     _retry_kick_other_sessions(new_session_str, phone, notify_bot, notify_chat_id)
                 )
             else:
