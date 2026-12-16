@@ -754,17 +754,32 @@ async def create_fresh_session(
         except asyncio.TimeoutError:
             pass  # نتحقق يدوياً أدناه قبل الاستسلام
 
+        # ── تحقّق فعلي من التفعيل، مع إعادة محاولة قصيرة ────────────────
+        # qr_login.wait() يعتمد على وصول تحديث داخلي (UpdateLoginToken) قد
+        # يتأخر وصوله عن تيليجرام ببضع ثوانٍ إضافية حتى لو نجح AcceptLoginToken
+        # فعلياً بدون أي خطأ. is_user_authorized() نفسه طلب فعلي للسيرفر
+        # (وليس فحصاً محلياً فقط)، فنعيد محاولته عدة مرات قبل الحكم بالفشل
+        # بدل الاستسلام من أول محاولة.
         authorized = False
-        try:
-            authorized = bool(await asyncio.wait_for(new_client.is_user_authorized(), timeout=10))
-        except Exception:
-            authorized = False
+        for _auth_attempt in range(6):  # محاولة فورية + 5 إعادات كل 5 ثوانٍ (~25 ثانية إضافية)
+            try:
+                authorized = bool(await asyncio.wait_for(new_client.is_user_authorized(), timeout=10))
+            except Exception:
+                authorized = False
+            if authorized:
+                break
+            if _auth_attempt < 5:
+                await asyncio.sleep(5)
 
         if not authorized:
             return {
                 "ok": False, "phone": phone, "session": None,
                 "status": "failed",
-                "msg": "لم تُفعَّل الجلسة الجديدة بعد قبول التوكن.",
+                "msg": (
+                    "لم تُفعَّل الجلسة الجديدة بعد قبول التوكن (انتظرنا نحو 25 ثانية "
+                    "إضافية). جرّب إرسال نفس الملف مرة أخرى — القبول نفسه لم يُسجّل "
+                    "خطأً، فقد يكون تأخّراً مؤقتاً من تيليجرام."
+                ),
             }
 
         new_session_str = new_client.session.save()
