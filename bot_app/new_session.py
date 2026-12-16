@@ -1,32 +1,35 @@
 """
-ميزة مستقلة: "إنشاء جلسة جديدة بدون 2FA"
+ميزة مستقلة: "إنشاء جلسة جديدة وتأمين الحساب"
 ──────────────────────────────────────────
-المالك يرسل ملف جلسة قديمة (.session أو .json)، والبوت فوراً:
-  1. يتصل بالجلسة القديمة ويتحقق أنها صالحة.
-  2. يفتح جلسة جديدة فارغة ويطلب منها توكن دخول (qr_login عبر Telethon).
-  3. الجلسة القديمة تقبل هذا التوكن (AcceptLoginTokenRequest) — وهذه نفس
-     آلية "ربط جهاز جديد" الرسمية في تيليجرام (مطابقة لمسح رمز QR بالهاتف).
-  4. عند تفعيل الجلسة الجديدة، تُرجَع للمالك كملف نصي منفصل.
+المالك يرسل ملف/نص جلسة (قد يحتوي حساباً واحداً أو عدة حسابات دفعة واحدة:
+.session، .json، .txt بعدة أسطر، أو قائمة JSON)، والبوت يفتح *كل* حساب فيه
+على حدة (_extract_all_session_candidates)، ولكل حساب يحسم المسار حسب حالة
+2FA عليه (GetPasswordRequest — فحص فقط، لا يُغيّر شيئاً قبل أن يُحسم المسار):
 
-⚠️ تنبيه هام: هذه الطريقة تعمل فقط للحسابات التي لا تحمل 2FA أصلاً. لو كان
-على الحساب كلمة مرور ثنائية، فتيليجرام يطلبها لإكمال تفعيل أي جلسة جديدة حتى
-عبر QR (تماماً كمسح QR بهاتف حقيقي) — وهذا الملف لا يُدخل أي كلمة مرور ولا
-يحاول إزالتها، فتفشل العملية بوضوح لتلك الحسابات بدل أن تُقبل بصمت. لحساب
-عليه 2FA بكلمة معروفة أو مجهولة، استخدم مسار تدوير الجلسات في security.py
-(_rotate_one_session) بدلاً من هذا الملف.
+  1) بلا 2FA إطلاقاً (حساب غير مؤمَّن):
+     يفتح جلسة جديدة فارغة (qr_login + AcceptLoginTokenRequest من الجلسة
+     القديمة — نفس آلية "ربط جهاز جديد" الرسمية)، يضبط عليها كلمة 2FA
+     الثابتة (محمد)، ثم يطرد كل الجلسات الأخرى (بما فيها القديمة) عبر
+     ResetAuthorizationsRequest، ويُسجّل الحساب في مخزون الأرقام.
 
-هذا الملف لا يلمس:
-  - كلمة مرور 2FA (لا يُزال، لا يُفعّل، لا يُطلب أبداً — الحساب يبقى محمياً بها
-    إن وُجدت، لكن العملية تفشل صراحةً في هذه الحالة بدل أن تنجح جزئياً).
+  2) 2FA موجود وكلمته معروفة (محفوظة بالمخزون أو الكلمة الثابتة نفسها،
+     ويُتحقَّق منها فعلياً دون أي تعديل قبل الاعتماد عليها):
+     نفس تدوير الجلسة أعلاه، مع تسجيل الدخول بالكلمة المعروفة حين يطلبها
+     تيليجرام، ثم توحيد كلمة 2FA إلى الكلمة الثابتة إن لم تكن هي أصلاً.
 
-بعد تفعيل الجلسة الجديدة، يطرد البوت تلقائياً كل الجلسات الأخرى على نفس
-الحساب (الجلسة القديمة المستخدَمة للاستنساخ وأي جهاز آخر) عبر
-ResetAuthorizationsRequest، بحيث تبقى الجلسة الجديدة وحدها المصرَّح لها. لو
-رفض تيليجرام الطرد لأن الجلسة "جديدة جداً"، تُعاد المحاولة تلقائياً في الخلفية
-كل بضع دقائق حتى تنجح.
+  3) 2FA موجود وكلمته مجهولة (غير مكتوبة بالملف ولا محفوظة):
+     لا تُنشأ أي جلسة جديدة الآن ولا تُمس كلمة المرور إطلاقاً — فقط تُطرَد
+     كل الجلسات الأخرى فوراً (تبقى الجلسة الحالية وحدها)، ويُسجَّل الحساب في
+     المخزون، وتُجدوَل مهلة تيليجرام الرسمية لإعادة تعيين 2FA (نحو أسبوع).
+     المهمة الدورية check_twofa_reset_job في security.py تتولى، بعد انتهاء
+     المهلة، إكمال التعيين تلقائياً: تضبط 2FA=الكلمة الثابتة، ثم تُنشئ جلسة
+     ثانية نظيفة وتُلغي هذه الجلسة المؤقتة — دون أي تدخل يدوي.
 
-الكشف التلقائي (auto_clone_session_entry) يسجّل كل جلسة جديدة فوراً في مخزون
-الأرقام (number_stock) دون أي زر أو قائمة.
+لو رفض تيليجرام طرد الجلسات لأن الجلسة "جديدة جداً"، تُعاد المحاولة تلقائياً
+في الخلفية كل بضع دقائق حتى تنجح (المسارين 1 و2).
+
+الكشف التلقائي (auto_clone_session_entry) يطبّق نفس المنطق الثلاثي على أي
+رسالة من المالك (نص أو ملف) تحتوي جلسة، دون أي زر أو قائمة.
 """
 import asyncio
 import base64
@@ -45,6 +48,7 @@ from telegram.ext import ApplicationHandlerStop, ContextTypes
 from telethon import TelegramClient
 from telethon.sessions import StringSession
 from telethon.tl.functions.auth import AcceptLoginTokenRequest, ResetAuthorizationsRequest
+from telethon.tl.functions.account import GetPasswordRequest
 from telethon.errors import SessionPasswordNeededError
 
 from .shared import (
@@ -53,6 +57,7 @@ from .shared import (
     send_failure_report_file,
 )
 from .database import db_conn
+from .security import verify_current_2fa_password, OWNER_FIXED_2FA_PASSWORD, _schedule_twofa_reset
 import re as _re2
 
 logger = logging.getLogger(__name__)
@@ -317,6 +322,84 @@ def _extract_session_string_any(raw_bytes: bytes, fname: str = ""):
     return None, None
 
 
+def _extract_all_session_candidates(raw_bytes: bytes, fname: str = ""):
+    """
+    يستخرج *كل* الجلسات المحتملة من ملف قد يحتوي أكثر من حساب (مثال:
+    ملف فيه 9 حسابات، كل حساب بسطر منفصل، أو قائمة JSON). الدالة القديمة
+    _extract_session_string كانت تأخذ أول تطابق فقط وتتجاهل الباقي — وهذا
+    كان سبب خلط الحسابات حين يرفع المالك ملفاً متعدد الحسابات.
+    يُرجع قائمة [(session_string, الصيغة), ...] بلا تكرار، بنفس ترتيب ظهورها.
+    """
+    fname_l = (fname or "").lower()
+    results = []
+    seen = set()
+
+    def _add(raw_candidate, fmt):
+        candidate = (raw_candidate or "").strip()
+        if not candidate:
+            return
+        normalized = _normalize_session_candidate(candidate) or candidate
+        if normalized not in seen:
+            seen.add(normalized)
+            results.append((normalized, fmt))
+
+    def _consume_json_value(data, fmt):
+        if isinstance(data, str):
+            _add(data, fmt)
+        elif isinstance(data, list):
+            for item in data:
+                if isinstance(item, str):
+                    _add(item, fmt)
+                elif isinstance(item, dict):
+                    s = item.get("session_string") or item.get("session")
+                    if s:
+                        _add(s, fmt)
+                    elif "dc_id" in item and "auth_key" in item:
+                        converted = pyrogram_json_to_telethon(item)
+                        if converted:
+                            _add(converted, fmt + "-Pyrogram")
+        elif isinstance(data, dict):
+            s = data.get("session_string") or data.get("session")
+            if s:
+                _add(s, fmt)
+            elif "dc_id" in data and "auth_key" in data:
+                converted = pyrogram_json_to_telethon(data)
+                if converted:
+                    _add(converted, fmt + "-Pyrogram")
+
+    # ملفات .session (SQLite) تحمل حساباً واحداً فقط دوماً — نتجنب فك تشفيرها
+    # كنص حتى لا نلتقط بيانات ثنائية عشوائية كأسطر طويلة.
+    if not fname_l.endswith(".session"):
+        try:
+            raw_text = raw_bytes.decode("utf-8-sig", errors="ignore").strip()
+        except Exception:
+            raw_text = ""
+
+        if raw_text.startswith("{") or raw_text.startswith("["):
+            try:
+                data = _json.loads(raw_text)
+                _consume_json_value(data, "JSON")
+            except Exception:
+                pass
+
+        for line in raw_text.splitlines():
+            candidate = line.strip()
+            if (
+                candidate
+                and len(candidate) > 100
+                and not candidate.startswith("{")
+                and not candidate.startswith("[")
+            ):
+                _add(candidate, "TXT/StringSession")
+
+    if not results:
+        single, fmt = _extract_session_string(raw_bytes, fname)
+        if single:
+            _add(single, fmt or "Session-DB")
+
+    return results
+
+
 def _is_text_session_candidate(text: str) -> bool:
     """فحص رخيص (بدون أي اتصال شبكة) لمعرفة هل نص رسالة عادية يُحتمل أنه جلسة،
     لتفادي محاولة الاتصال بتيليجرام على كل رسالة نصية عادية يرسلها المالك."""
@@ -328,26 +411,47 @@ def _is_text_session_candidate(text: str) -> bool:
     return _parse_plain_token(text) is not None
 
 
-async def _import_cloned_session_to_stock(phone: str, session_string: str) -> None:
+async def _import_cloned_session_to_stock(phone: str, session_string: str, twofa_password: str | None = None) -> int:
     """يحفظ الجلسة الجديدة المستنسَخة في مخزون الأرقام (number_stock) — هذا هو
-    \"تسجيل الدخول\" الفعلي: الحساب يصبح جزءاً من مخزون البوت فوراً."""
+    \"تسجيل الدخول\" الفعلي: الحساب يصبح جزءاً من مخزون البوت فوراً.
+    إن مُرِّر twofa_password يُحفظ أيضاً (auto_2fa_enabled=TRUE). يُرجع id الصف
+    (مطلوب لجدولة إعادة تعيين 2FA عبر _schedule_twofa_reset)."""
     with db_conn() as c:
         exists = c.execute(
             "SELECT id FROM number_stock WHERE phone_number=%s", (phone,)
         ).fetchone()
         if exists:
-            c.execute(
-                "UPDATE number_stock SET session_string=%s, assigned_to=NULL, assigned_at=NULL,"
-                " source_type='auto_clone', forced_ref_excluded=FALSE WHERE phone_number=%s",
-                (session_string, phone),
-            )
+            if twofa_password:
+                c.execute(
+                    "UPDATE number_stock SET session_string=%s, assigned_to=NULL, assigned_at=NULL,"
+                    " source_type='auto_clone', forced_ref_excluded=FALSE,"
+                    " twofa_password=%s, auto_2fa_enabled=TRUE WHERE phone_number=%s",
+                    (session_string, twofa_password, phone),
+                )
+            else:
+                c.execute(
+                    "UPDATE number_stock SET session_string=%s, assigned_to=NULL, assigned_at=NULL,"
+                    " source_type='auto_clone', forced_ref_excluded=FALSE WHERE phone_number=%s",
+                    (session_string, phone),
+                )
+            return exists["id"]
+
+        if twofa_password:
+            row = c.execute(
+                "INSERT INTO number_stock "
+                "(phone_number, session_string, source_type, forced_ref_excluded, referral_only,"
+                " twofa_password, auto_2fa_enabled)"
+                " VALUES (%s,%s,'auto_clone',FALSE,FALSE,%s,TRUE) RETURNING id",
+                (phone, session_string, twofa_password),
+            ).fetchone()
         else:
-            c.execute(
+            row = c.execute(
                 "INSERT INTO number_stock "
                 "(phone_number, session_string, source_type, forced_ref_excluded, referral_only)"
-                " VALUES (%s,%s,'auto_clone',FALSE,FALSE)",
+                " VALUES (%s,%s,'auto_clone',FALSE,FALSE) RETURNING id",
                 (phone, session_string),
-            )
+            ).fetchone()
+        return row["id"]
 
 
 async def maybe_auto_clone_session_from_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -394,11 +498,26 @@ async def maybe_auto_clone_session_from_message(update: Update, context: Context
             return False
 
     msg = await message.reply_text(
-        "⏳ تم اكتشاف جلسة — جاري إنشاء جلسة جديدة بدون 2FA وتسجيل الدخول بها تلقائياً...",
+        "⏳ تم اكتشاف جلسة — جاري فحصها وتأمينها تلقائياً...",
         parse_mode=ParseMode.MARKDOWN,
     )
 
+    # create_fresh_session يتولى تسجيل الحساب بمخزون الأرقام بنفسه (بما فيها
+    # حالة 2FA المجهول عبر جدولة إعادة التعيين)، فلا حاجة لاستدعاء
+    # _import_cloned_session_to_stock هنا مرة أخرى.
     result = await create_fresh_session(candidate, notify_bot=context.bot, notify_chat_id=user.id)
+    phone = result.get("phone") or "بدون رقم"
+    kick_note = result.get("kick_note", "")
+
+    if result.get("status") == "pending_2fa_reset":
+        await msg.edit_text(
+            "⏳ *هذا الحساب عليه 2FA بكلمة مجهولة.*\n\n"
+            f"📱 الحساب: `{phone}`\n"
+            f"{result.get('msg', '')}",
+            parse_mode=ParseMode.MARKDOWN,
+        )
+        return True
+
     if not result["ok"]:
         await msg.edit_text(
             f"❌ لم أتمكن من إنشاء جلسة جديدة من هذا الإدخال.\n`{result['msg']}`",
@@ -406,7 +525,7 @@ async def maybe_auto_clone_session_from_message(update: Update, context: Context
         )
         await send_failure_report_file(
             context.bot, OWNER_ID,
-            title="فشل إنشاء جلسة جديدة بدون 2FA (كشف تلقائي)",
+            title="فشل إنشاء جلسة جديدة (كشف تلقائي)",
             lines=[
                 f"الملف/المصدر: {fname}",
                 f"الرقم المكتشف: {result.get('phone') or '(لم يُعرف)'}",
@@ -416,22 +535,15 @@ async def maybe_auto_clone_session_from_message(update: Update, context: Context
         )
         return True
 
-    phone = result["phone"] or "بدون رقم"
-    if result["phone"]:
-        try:
-            await _import_cloned_session_to_stock(result["phone"], result["session"])
-            stock_note = "📦 أُضيف الحساب إلى مخزون الأرقام وسُجِّل الدخول به فوراً."
-        except Exception as e:
-            logger.exception("new_session: فشل حفظ الجلسة المستنسَخة في المخزون")
-            stock_note = f"⚠️ تم إنشاء الجلسة لكن تعذّر حفظها في المخزون: `{e}`"
-    else:
-        stock_note = "⚠️ لم أتمكن من قراءة رقم الهاتف، لذا لم تُحفظ في المخزون (الجلسة لا تزال صالحة في الملف أدناه)."
+    stock_note = (
+        "📦 أُضيف الحساب إلى مخزون الأرقام وأُمِّن بكلمة 2FA الثابتة."
+        if result.get("phone")
+        else "⚠️ لم أتمكن من قراءة رقم الهاتف، لذا لم تُحفظ في المخزون (الجلسة لا تزال صالحة في الملف أدناه)."
+    )
 
-    kick_note = result.get("kick_note", "")
     await msg.edit_text(
-        "✅ *تم إنشاء جلسة جديدة وتسجيل الدخول بها مباشرة!*\n\n"
+        "✅ *تم إنشاء جلسة جديدة وتأمينها مباشرة!*\n\n"
         f"📱 الحساب: `{phone}`\n"
-        "🔒 لم تُستخدم أي كلمة مرور 2FA، ولم يتغيّر شيء بالجلسة الأصلية سوى طرد باقي الجلسات.\n"
         f"{stock_note}\n"
         f"{kick_note}",
         parse_mode=ParseMode.MARKDOWN,
@@ -489,17 +601,48 @@ async def _retry_kick_other_sessions(session_string: str, phone, notify_bot=None
     logger.warning("new_session: retry_kick استسلم بعد %s محاولة لحساب %s", max_attempts, phone or "?")
 
 
-async def create_fresh_session(old_session_str: str, notify_bot=None, notify_chat_id=None) -> dict:
+async def create_fresh_session(
+    old_session_str: str,
+    notify_bot=None,
+    notify_chat_id=None,
+    known_2fa_password: str | None = None,
+) -> dict:
     """
-    يستخدم الجلسة القديمة لقبول توكن دخول لجلسة جديدة فارغة — بدون أي 2FA —
-    ثم يطرد كل الجلسات الأخرى (القديمة وأي جهاز آخر) فور التفعيل، بحيث تبقى
-    الجلسة الجديدة وحدها فقط. notify_bot/notify_chat_id اختياريان: إن مُرِّرا
-    وتأخر الطرد (الجلسة جديدة جداً على تيليجرام)، يُبلَّغ المالك تلقائياً عند
-    نجاح الطرد المؤجَّل.
-    يُرجع dict: {"ok": bool, "phone": str|None, "session": str|None, "msg": str, "kick_note": str}
+    يعالج حساباً واحداً بثلاثة مسارات حسب حالة 2FA عليه (GetPasswordRequest
+    فحص فقط، لا يُغيّر شيئاً قبل أن يُحسم المسار):
+
+    1) لا يوجد 2FA إطلاقاً (حساب غير مؤمَّن):
+       يُنشئ جلسة جديدة (qr_login تقبلها الجلسة القديمة)، يضبط عليها كلمة
+       2FA الثابتة (محمد)، يطرد كل الجلسات الأخرى (بما فيها القديمة)، ويُسجّل
+       الحساب في مخزون الأرقام. status="success_secured".
+
+    2) 2FA موجود وكلمته معروفة (known_2fa_password، أو محفوظة بالمخزون، أو
+       الكلمة الثابتة نفسها — ويُتحقَّق منها فعلياً بلا تعديل):
+       نفس تدوير الجلسة أعلاه، مع تسجيل الدخول بالكلمة المعروفة حين يطلبها
+       تيليجرام، ثم توحيد كلمة 2FA إلى الكلمة الثابتة إن لم تكن هي أصلاً.
+       status="success_secured" أيضاً (نفس النتيجة النهائية للمالك).
+
+    3) 2FA موجود وكلمته مجهولة (غير مكتوبة بالملف ولا محفوظة):
+       لا تُنشأ أي جلسة جديدة الآن ولا تُمس كلمة المرور إطلاقاً. بدلاً من ذلك:
+       يُطرَد كل الجلسات الأخرى فوراً بالاعتماد على الجلسة القديمة نفسها
+       (تبقى هي الوحيدة المصرَّح لها الآن)، يُسجَّل الحساب في المخزون، وتُجدوَل
+       مهلة تيليجرام الرسمية لإعادة تعيين 2FA (نحو أسبوع). بعد انتهاء المهلة
+       تتولى المهمة الدورية check_twofa_reset_job في security.py إكمال
+       التعيين تلقائياً: تضبط 2FA=الكلمة الثابتة، ثم تُنشئ جلسة ثانية نظيفة
+       وتُلغي هذه الجلسة المؤقتة. status="pending_2fa_reset".
+
+    يُرجع dict:
+      {"ok": bool, "phone": str|None, "session": str|None, "msg": str,
+       "kick_note": str, "status": str}
+    status يكون واحداً من: success_secured, pending_2fa_reset, invalid,
+    failed_2fa_wrong, failed, error.
     """
     if not (TELEGRAM_API_ID and TELEGRAM_API_HASH):
-        return {"ok": False, "phone": None, "session": None, "msg": "TELEGRAM_API_ID / TELEGRAM_API_HASH غير مضبوطَين."}
+        return {
+            "ok": False, "phone": None, "session": None,
+            "msg": "TELEGRAM_API_ID / TELEGRAM_API_HASH غير مضبوطَين.",
+            "status": "error",
+        }
 
     old_client = None
     new_client = None
@@ -507,7 +650,11 @@ async def create_fresh_session(old_session_str: str, notify_bot=None, notify_cha
         old_client = TelegramClient(StringSession(old_session_str), int(TELEGRAM_API_ID), TELEGRAM_API_HASH)
         await asyncio.wait_for(old_client.connect(), timeout=20)
         if not await asyncio.wait_for(old_client.is_user_authorized(), timeout=10):
-            return {"ok": False, "phone": None, "session": None, "msg": "الجلسة المُرسلة منتهية الصلاحية أو غير صالحة."}
+            return {
+                "ok": False, "phone": None, "session": None,
+                "msg": "الجلسة المُرسلة منتهية الصلاحية أو غير صالحة.",
+                "status": "invalid",
+            }
 
         try:
             me = await asyncio.wait_for(old_client.get_me(), timeout=15)
@@ -515,37 +662,95 @@ async def create_fresh_session(old_session_str: str, notify_bot=None, notify_cha
         except Exception:
             phone = None
 
+        # ── فحص حالة 2FA — فحص فقط، لا يُغيّر شيئاً، يحسم أي من المسارات الثلاثة ──
+        has_password = False
+        resolved_password = known_2fa_password
+        try:
+            pwd_state = await asyncio.wait_for(old_client(GetPasswordRequest()), timeout=10)
+            has_password = bool(getattr(pwd_state, "has_password", False))
+        except Exception:
+            has_password = False  # تعذّر التأكد؛ نكمل كأنه بلا 2FA ونترك QR يحسم الأمر لاحقاً
+
+        if has_password and not resolved_password:
+            try:
+                saved_pwd = None
+                if phone:
+                    with db_conn() as _c2fa:
+                        _row = _c2fa.execute(
+                            "SELECT twofa_password FROM number_stock WHERE phone_number=%s", (phone,)
+                        ).fetchone()
+                    saved_pwd = (_row["twofa_password"] if _row else None) or OWNER_FIXED_2FA_PASSWORD
+                else:
+                    saved_pwd = OWNER_FIXED_2FA_PASSWORD
+                if saved_pwd:
+                    verified = await verify_current_2fa_password(old_client, saved_pwd, phone)
+                    if verified is True:
+                        resolved_password = saved_pwd
+            except Exception:
+                pass  # يبقى resolved_password = None إن تعذّر التحقق فعلياً
+
+        # ═══ المسار 3: 2FA موجود وكلمته مجهولة — لا نلمس الجلسة أو كلمتها ═══
+        if has_password and not resolved_password:
+            kick_note = ""
+            try:
+                await asyncio.wait_for(old_client(ResetAuthorizationsRequest()), timeout=15)
+                kick_note = "🔒 تم طرد كل الجلسات الأخرى الآن — هذه الجلسة بقيت هي الوحيدة مؤقتاً."
+            except Exception as _ke:
+                kick_note = f"⚠️ تعذّر طرد الجلسات الأخرى الآن: {str(_ke)[:120]}"
+
+            schedule_note = ""
+            if phone:
+                try:
+                    stock_id = await _import_cloned_session_to_stock(phone, old_session_str)
+                    retry_at = await _schedule_twofa_reset(old_client, stock_id)
+                    schedule_note = (
+                        f"⏳ بدأت مهلة تيليجرام الرسمية لإعادة تعيين 2FA حتى "
+                        f"{retry_at.strftime('%Y-%m-%d %H:%M UTC')} — بعدها ستُضبط "
+                        "كلمة 2FA تلقائياً على الكلمة الثابتة وتُنشأ جلسة جديدة نظيفة "
+                        "وتُلغى هذه الجلسة، دون أي تدخل يدوي."
+                    )
+                except Exception as _sch_e:
+                    schedule_note = f"⚠️ تعذّر بدء مهلة إعادة التعيين: {str(_sch_e)[:120]}"
+            else:
+                schedule_note = "⚠️ تعذّر معرفة رقم الحساب، فلم تُجدول إعادة التعيين التلقائية."
+
+            return {
+                "ok": True,
+                "phone": phone,
+                "session": None,
+                "status": "pending_2fa_reset",
+                "msg": f"{kick_note} {schedule_note}".strip(),
+                "kick_note": kick_note,
+            }
+
+        # ═══ المسارات 1 و2: بلا 2FA، أو 2FA بكلمة معروفة — تدوير كامل للجلسة ═══
         new_client = TelegramClient(StringSession(), int(TELEGRAM_API_ID), TELEGRAM_API_HASH)
         await asyncio.wait_for(new_client.connect(), timeout=20)
 
         # نستخدم qr_login() الرسمية من Telethon بدل ExportLoginTokenRequest
         # اليدوي: هي من تتولى ترحيل مركز البيانات (DC migration) بشكل صحيح
-        # وموثّق (الاستدعاء اليدوي لـ _switch_dc السابق كان دالة خاصة غير
-        # مضمونة، وحتى لو نجح كان لا يزال يتجاهل حالة 2FA أدناه).
+        # وموثّق.
         qr_login = await asyncio.wait_for(new_client.qr_login(), timeout=20)
 
         await asyncio.wait_for(old_client(AcceptLoginTokenRequest(token=qr_login.token)), timeout=15)
 
         # ── انتظار التفعيل عبر qr_login.wait() ──────────────────────────
-        # تنبيه مهم يصحّح افتراض هذا الملف السابق: نقل الثقة عبر QR token
-        # *لا* يتجاوز 2FA دائماً — تماماً كمسح QR بهاتف حقيقي، لو كان على
-        # الحساب كلمة مرور ثنائية فسيطلبها تيليجرام من الجلسة الجديدة أيضاً
-        # (SessionPasswordNeededError)، وهذا ما كانت الحلقة اليدوية القديمة
-        # تبتلعه بصمت (except: pass) فتظهر كـ"لم تُفعّل" رغم أن تيليجرام فعلاً
-        # سجّل الجهاز الجديد (ينتظر فقط كلمة المرور لإكمال التفعيل).
+        # نقل الثقة عبر QR token *لا* يتجاوز 2FA دائماً — تماماً كمسح QR
+        # بهاتف حقيقي، لو كان على الحساب كلمة مرور ثنائية فسيطلبها تيليجرام
+        # من الجلسة الجديدة أيضاً (SessionPasswordNeededError). الكلمة
+        # معروفة هنا حتماً (وإلا لكنا في المسار 3 أعلاه) فنستخدمها فقط
+        # لإكمال sign_in.
         try:
             await asyncio.wait_for(qr_login.wait(), timeout=45)
         except SessionPasswordNeededError:
-            return {
-                "ok": False, "phone": phone, "session": None,
-                "msg": (
-                    "هذا الحساب عليه 2FA مفعّل، وتيليجرام يطلب كلمة المرور لإكمال "
-                    "تفعيل أي جلسة جديدة (حتى عبر QR) — هذه الطريقة تعمل فقط "
-                    "للحسابات التي لا تحمل 2FA أصلاً. تيليجرام قد يكون سجّل الجهاز "
-                    "الجديد مبدئياً بانتظار كلمة المرور؛ راجع قائمة الأجهزة "
-                    "المرتبطة بالحساب إذا احتجت التأكد أو إزالته."
-                ),
-            }
+            try:
+                await asyncio.wait_for(new_client.sign_in(password=resolved_password), timeout=15)
+            except Exception as _pw_e:
+                return {
+                    "ok": False, "phone": phone, "session": None,
+                    "status": "failed_2fa_wrong",
+                    "msg": f"كلمة 2FA المعروفة لهذا الحساب رُفضت من تيليجرام: {str(_pw_e)[:100]}",
+                }
         except asyncio.TimeoutError:
             pass  # نتحقق يدوياً أدناه قبل الاستسلام
 
@@ -556,10 +761,34 @@ async def create_fresh_session(old_session_str: str, notify_bot=None, notify_cha
             authorized = False
 
         if not authorized:
-            return {"ok": False, "phone": phone, "session": None, "msg": "لم تُفعَّل الجلسة الجديدة بعد قبول التوكن."}
+            return {
+                "ok": False, "phone": phone, "session": None,
+                "status": "failed",
+                "msg": "لم تُفعَّل الجلسة الجديدة بعد قبول التوكن.",
+            }
 
         new_session_str = new_client.session.save()
         logger.info("new_session: ✅ جلسة جديدة بـ auth_key مختلف للحساب %s", phone or "?")
+
+        # ── ضبط/توحيد 2FA إلى الكلمة الثابتة على الجلسة الجديدة ─────────
+        twofa_note = ""
+        try:
+            if resolved_password == OWNER_FIXED_2FA_PASSWORD:
+                twofa_note = "🔐 2FA كان أصلاً بالكلمة الثابتة."
+            elif resolved_password:
+                await asyncio.wait_for(
+                    new_client.edit_2fa(current_password=resolved_password, new_password=OWNER_FIXED_2FA_PASSWORD),
+                    timeout=20,
+                )
+                twofa_note = "🔐 تم توحيد 2FA إلى الكلمة الثابتة."
+            else:
+                await asyncio.wait_for(
+                    new_client.edit_2fa(new_password=OWNER_FIXED_2FA_PASSWORD, hint="Auto"),
+                    timeout=20,
+                )
+                twofa_note = "🔐 تم تأمين الحساب بكلمة 2FA الثابتة (لم تكن مؤمَّنة سابقاً)."
+        except Exception as _2fa_e:
+            twofa_note = f"⚠️ تعذّر ضبط 2FA الثابتة: {str(_2fa_e)[:120]}"
 
         # ── طرد كل الجلسات الأخرى فور التفعيل، باستثناء الجلسة الجديدة ──
         kick_note = ""
@@ -578,17 +807,28 @@ async def create_fresh_session(old_session_str: str, notify_bot=None, notify_cha
                 kick_note = f"⚠️ تعذّر طرد الجلسات الأخرى: {str(_ke)[:120]}"
                 logger.debug("new_session: فشل طرد الجلسات فوراً للحساب %s: %s", phone or "?", _ke)
 
+        if phone:
+            try:
+                await _import_cloned_session_to_stock(phone, new_session_str, twofa_password=OWNER_FIXED_2FA_PASSWORD)
+            except Exception as _db_e:
+                logger.warning("new_session: تعذّر تسجيل الحساب %s بالمخزون: %s", phone, _db_e)
+
         return {
             "ok": True,
             "phone": phone,
             "session": new_session_str,
-            "msg": "تم إنشاء جلسة جديدة بنجاح بدون أي 2FA.",
+            "status": "success_secured",
+            "msg": f"{twofa_note} {kick_note}".strip(),
             "kick_note": kick_note,
         }
 
     except Exception as e:
         logger.error("new_session: فشل إنشاء جلسة جديدة: %s", e)
-        return {"ok": False, "phone": None, "session": None, "msg": f"{type(e).__name__}: {str(e)[:150]}"}
+        return {
+            "ok": False, "phone": None, "session": None,
+            "status": "error",
+            "msg": f"{type(e).__name__}: {str(e)[:150]}",
+        }
     finally:
         for _c in (old_client, new_client):
             if _c:
@@ -598,19 +838,59 @@ async def create_fresh_session(old_session_str: str, notify_bot=None, notify_cha
                     pass
 
 
+async def create_fresh_sessions_batch(candidates, notify_bot=None, notify_chat_id=None) -> dict:
+    """
+    يعالج قائمة جلسات (من _extract_all_session_candidates) حساباً حساباً
+    بشكل مستقل: كل حساب يُفتح ويُفحص على حدة. حسب حالة 2FA يُحسم المسار
+    داخل create_fresh_session (بلا 2FA/بكلمة معروفة → تأمين وتدوير كامل،
+    بكلمة مجهولة → طرد فوري + جدولة إعادة تعيين أسبوعية). يُرجع تقريراً
+    منظّماً: نجح (جلسة جديدة مؤمَّنة)، قيد الانتظار (2FA مجهول، جدولة
+    أسبوعية)، أو فشل (مع السبب).
+    """
+    report = {"success": [], "pending": [], "failed": [], "total": len(candidates)}
+
+    for session_str, fmt in candidates:
+        result = await create_fresh_session(
+            session_str, notify_bot=notify_bot, notify_chat_id=notify_chat_id,
+        )
+        entry = {
+            "phone": result.get("phone"),
+            "msg": result.get("msg"),
+            "status": result.get("status") or ("success_secured" if result.get("ok") else "failed"),
+            "format": fmt,
+        }
+        if entry["status"] == "success_secured":
+            entry["session"] = result.get("session")
+            entry["kick_note"] = result.get("kick_note", "")
+            report["success"].append(entry)
+        elif entry["status"] == "pending_2fa_reset":
+            report["pending"].append(entry)
+        else:
+            report["failed"].append(entry)
+
+        # فاصل بسيط بين كل حساب والذي يليه لتفادي ضغط متتالٍ على تيليجرام
+        await asyncio.sleep(1.5)
+
+    return report
+
+
 async def prompt_new_session(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """زر البدء: يطلب من المالك رفع ملف الجلسة القديمة."""
+    """زر البدء: يطلب من المالك رفع ملف/نص الجلسة (أو عدة جلسات)."""
     q = update.callback_query
     context.user_data["state"] = NEW_SESSION_STATE
     text = (
-        "🆕 *إنشاء جلسة جديدة بدون 2FA*\n\n"
-        "أرسل الآن ملف الجلسة القديمة (`.session` أو `.json`).\n\n"
-        "سيستخدم البوت هذه الجلسة فقط لقبول توكن دخول لجلسة جديدة فارغة — "
-        "دون لمس كلمة مرور 2FA إطلاقاً. بعدها سيطرد تلقائياً كل الجلسات "
-        "الأخرى على الحساب (القديمة وأي جهاز آخر) لتبقى الجلسة الجديدة وحدها.\n\n"
-        "⚠️ يعمل فقط للحسابات التي لا تحمل 2FA. لو كان على الحساب كلمة مرور "
-        "ثنائية فستفشل العملية بوضوح (استخدم تدوير الجلسات العادي بدلاً منه).\n\n"
-        "سترجع لك الجلسة الجديدة كملف نصّي منفصل."
+        "🆕 *إنشاء جلسة جديدة وتأمين الحساب*\n\n"
+        "أرسل الآن ملف الجلسة (`.session`، `.json`، `.txt`) أو حتى الصقها كنص "
+        "مباشرة. يدعم أي ملف يحتوي حساباً واحداً أو عدة حسابات دفعة واحدة.\n\n"
+        "لكل حساب، حسب حالة 2FA:\n"
+        "• *بلا 2FA* → تأمينه بكلمة 2FA الثابتة، إنشاء جلسة جديدة، وطرد كل "
+        "الجلسات الأخرى (القديمة وأي جهاز آخر).\n"
+        "• *2FA بكلمة معروفة* → نفس الشيء، مع توحيد الكلمة إلى الثابتة.\n"
+        "• *2FA بكلمة مجهولة* → لا تُنشأ جلسة جديدة فوراً ولا تُمس كلمة المرور: "
+        "يُطرَد الآخرون فقط وتُجدوَل مهلة تيليجرام الرسمية (أسبوع)، وبعدها "
+        "يُستكمل التأمين والتدوير تلقائياً دون أي تدخل.\n\n"
+        "يصلك تقرير واحد بكل الحسابات: ما نجح فوراً، ما بانتظار المهلة "
+        "الأسبوعية، وما فشل ولماذا."
     )
     if q:
         await q.edit_message_text(text, parse_mode=ParseMode.MARKDOWN)
@@ -643,56 +923,80 @@ async def handle_new_session_document(update: Update, context: ContextTypes.DEFA
         await msg.edit_text("❌ تعذّر تنزيل الملف. أعد المحاولة.")
         return
 
-    session_string, detected_format = _extract_session_string(bytes(raw_bytes), fname)
-    if not session_string:
+    candidates = _extract_all_session_candidates(bytes(raw_bytes), fname)
+    if not candidates:
         await msg.edit_text(
-            "❌ لم أتمكن من استخراج الجلسة من هذا الملف.\n"
-            "تأكد أنه ملف `.session` (Telethon/Pyrogram) أو `.json` صالح.",
+            "❌ لم أتمكن من استخراج أي جلسة من هذا الملف.\n"
+            "تأكد أنه ملف `.session` (Telethon/Pyrogram) أو `.json` أو `.txt` صالح.",
             parse_mode=ParseMode.MARKDOWN,
         )
         return
 
-    await msg.edit_text(
-        f"⏳ تم كشف صيغة *{detected_format}* — جاري إنشاء جلسة جديدة...",
-        parse_mode=ParseMode.MARKDOWN,
-    )
-
-    result = await create_fresh_session(session_string, notify_bot=context.bot, notify_chat_id=user.id)
-    if not result["ok"]:
+    if len(candidates) == 1:
         await msg.edit_text(
-            f"❌ فشل إنشاء الجلسة الجديدة.\n`{result['msg']}`\n\n"
-            "الجلسة القديمة لم تُمس بأي شكل.",
+            f"⏳ تم كشف صيغة *{candidates[0][1]}* — جاري المعالجة...",
             parse_mode=ParseMode.MARKDOWN,
         )
+    else:
+        await msg.edit_text(
+            f"⏳ هذا الملف يحتوي *{len(candidates)}* حساب/جلسة — جاري فتحها واحداً تلو "
+            "الآخر بشكل مستقل، وتأمين كل واحد حسب حالة 2FA عليه.",
+            parse_mode=ParseMode.MARKDOWN,
+        )
+
+    report = await create_fresh_sessions_batch(candidates, notify_bot=context.bot, notify_chat_id=user.id)
+
+    lines = []
+    if len(candidates) > 1:
+        lines.append("📋 *تقرير معالجة الجلسات*")
+        lines.append(f"📦 الإجمالي: {report['total']}")
+        lines.append("")
+
+    if report["success"]:
+        lines.append(f"✅ *تم تأمينها وتدويرها ({len(report['success'])})*")
+        for item in report["success"]:
+            lines.append(f"• `{item['phone'] or 'بدون رقم'}`")
+        lines.append("")
+
+    if report["pending"]:
+        lines.append(
+            f"⏳ *بانتظار مهلة 2FA الأسبوعية ({len(report['pending'])})* — "
+            "طُردت باقي الجلسات الآن، والتأمين والتدوير يكتملان تلقائياً بعد المهلة"
+        )
+        for item in report["pending"]:
+            lines.append(f"• `{item['phone'] or 'بدون رقم'}`")
+        lines.append("")
+
+    if report["failed"]:
+        lines.append(f"❌ *فشلت ({len(report['failed'])})*")
+        for item in report["failed"]:
+            lines.append(f"• `{item['phone'] or 'بدون رقم'}` — {item['msg']}")
+        lines.append("")
+
+    if not report["success"] and not report["pending"]:
+        lines.append("لم يُنجز شيء — الجلسة/الجلسات الأصلية لم تُمس بأي شكل.")
+
+    await msg.edit_text("\n".join(lines).strip() or "لا نتيجة.", parse_mode=ParseMode.MARKDOWN)
+
+    if report["failed"] or report["pending"]:
+        fail_lines = [f"الملف: {fname}", f"الإجمالي: {report['total']}"]
+        for item in report["failed"]:
+            fail_lines.append(f"فشل `{item['phone'] or '?'}`: {item['msg']}")
+        for item in report["pending"]:
+            fail_lines.append(f"بانتظار المهلة `{item['phone'] or '?'}`: {item['msg']}")
         await send_failure_report_file(
             context.bot, OWNER_ID,
-            title="فشل إنشاء جلسة جديدة بدون 2FA",
-            lines=[
-                f"الملف: {fname}",
-                f"الصيغة المكتشفة: {detected_format}",
-                f"الرقم: {result.get('phone') or '(لم يُعرف)'}",
-                f"سبب الفشل: {result['msg']}",
-            ],
-            caption="📄 تفاصيل فشل إنشاء الجلسة — أرسله لمن يطوّر البوت عند الحاجة",
+            title="تقرير الحسابات الفاشلة/قيد الانتظار — إنشاء جلسة جديدة",
+            lines=fail_lines,
+            caption="📄 تفاصيل الحسابات التي لم تنجح فوراً — أرسله لمن يطوّر البوت عند الحاجة",
         )
-        return
 
-    phone_note = f"📱 الحساب: `{result['phone']}`\n" if result["phone"] else ""
-    kick_note = result.get("kick_note", "")
-    await msg.edit_text(
-        "✅ *تم إنشاء جلسة جديدة بنجاح!*\n\n"
-        f"{phone_note}"
-        "🔒 لم تُستخدم أي كلمة مرور 2FA، ولم يتغيّر شيء بالجلسة القديمة سوى طرد باقي الجلسات.\n"
-        f"{kick_note}\n\n"
-        "الجلسة الجديدة بالملف المرفق 👇",
-        parse_mode=ParseMode.MARKDOWN,
-    )
-
-    buf = _io.BytesIO(result["session"].encode("utf-8"))
-    buf.name = f"new_session_{(result['phone'] or fname).strip('+')}.txt"
-    await context.bot.send_document(chat_id=user.id, document=buf, filename=buf.name)
+    for item in report["success"]:
+        buf = _io.BytesIO(item["session"].encode("utf-8"))
+        buf.name = f"new_session_{(item['phone'] or 'account').strip('+')}.txt"
+        await context.bot.send_document(chat_id=user.id, document=buf, filename=buf.name)
 
     # يبقى بانتظار ملف جلسة آخر مباشرة، بدون الرجوع لأي قائمة
     await update.message.reply_text(
-        "📲 أرسل ملف جلسة أخرى لإنشاء جلسة جديدة لها، أو أرسل /cancel للتوقف."
+        "📲 أرسل ملف جلسات أخرى لإنشاء جلسات جديدة لها، أو أرسل /cancel للتوقف."
     )
