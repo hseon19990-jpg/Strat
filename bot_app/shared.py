@@ -845,3 +845,29 @@ DATABASE_URL = (
 
 _pool = None
 _pool_lock = threading.Lock()
+
+# ────────────────────────────────────────────────────────────
+# ملف تشخيص الفشل: يُستخدَم في كل مسارات استيراد/إنشاء الجلسات لإرسال
+# كل أسباب الفشل (وليس رسالة مختصرة فقط) للمالك كملف نصي واحد — ليعيد
+# توجيهه عند الحاجة لتشخيص أي عطل بالتفصيل الكامل، دون أي تغيير على
+# سلوك العمليات نفسها (فقط إضافة هذا الملف التشخيصي بجانب الرسائل الحالية).
+# ────────────────────────────────────────────────────────────
+async def send_failure_report_file(bot, chat_id: int, title: str, lines: list[str], caption: str = "") -> None:
+    """يبني ملف نصي من `lines` ويرسله لـ chat_id. لا يرفع أي استثناء — أي
+    خطأ أثناء البناء أو الإرسال يُسجَّل فقط في اللوج ولا يوقف تدفق الاستدعاء."""
+    if not bot or not chat_id:
+        return
+    try:
+        import io as _io_rep
+        import datetime as _dt_rep
+        body = "\n".join([title, "=" * 60, ""] + list(lines))
+        buf = _io_rep.BytesIO(body.encode("utf-8"))
+        buf.name = f"فشل_{_dt_rep.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+        await bot.send_document(
+            chat_id=chat_id,
+            document=buf,
+            filename=buf.name,
+            caption=caption or f"📄 {title}",
+        )
+    except Exception as _rep_e:
+        logger.warning(f"⚠️ تعذّر إرسال ملف تشخيص الفشل: {_rep_e}")

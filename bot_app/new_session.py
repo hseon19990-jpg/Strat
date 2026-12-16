@@ -50,6 +50,7 @@ from telethon.errors import SessionPasswordNeededError
 from .shared import (
     OWNER_ID, TELEGRAM_API_ID, TELEGRAM_API_HASH,
     pyrogram_json_to_telethon, _maybe_convert_session,
+    send_failure_report_file,
 )
 from .database import db_conn
 import re as _re2
@@ -403,6 +404,16 @@ async def maybe_auto_clone_session_from_message(update: Update, context: Context
             f"❌ لم أتمكن من إنشاء جلسة جديدة من هذا الإدخال.\n`{result['msg']}`",
             parse_mode=ParseMode.MARKDOWN,
         )
+        await send_failure_report_file(
+            context.bot, OWNER_ID,
+            title="فشل إنشاء جلسة جديدة بدون 2FA (كشف تلقائي)",
+            lines=[
+                f"الملف/المصدر: {fname}",
+                f"الرقم المكتشف: {result.get('phone') or '(لم يُعرف)'}",
+                f"سبب الفشل: {result['msg']}",
+            ],
+            caption="📄 تفاصيل فشل إنشاء الجلسة — أرسله لمن يطوّر البوت عند الحاجة",
+        )
         return True
 
     phone = result["phone"] or "بدون رقم"
@@ -652,6 +663,17 @@ async def handle_new_session_document(update: Update, context: ContextTypes.DEFA
             f"❌ فشل إنشاء الجلسة الجديدة.\n`{result['msg']}`\n\n"
             "الجلسة القديمة لم تُمس بأي شكل.",
             parse_mode=ParseMode.MARKDOWN,
+        )
+        await send_failure_report_file(
+            context.bot, OWNER_ID,
+            title="فشل إنشاء جلسة جديدة بدون 2FA",
+            lines=[
+                f"الملف: {fname}",
+                f"الصيغة المكتشفة: {detected_format}",
+                f"الرقم: {result.get('phone') or '(لم يُعرف)'}",
+                f"سبب الفشل: {result['msg']}",
+            ],
+            caption="📄 تفاصيل فشل إنشاء الجلسة — أرسله لمن يطوّر البوت عند الحاجة",
         )
         return
 

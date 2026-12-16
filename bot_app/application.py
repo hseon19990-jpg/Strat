@@ -567,6 +567,41 @@ def main():
             return
         logger.error("❌ خطأ غير متوقع", exc_info=(type(err), err, err.__traceback__))
 
+        # ── إرسال ملف تشخيصي كامل للمالك عند أي خطأ غير متوقع ──────────
+        # الهدف: أي عطل لم تتوقعه الأقسام الأخرى (التي تُرجع رسالة فشل
+        # واضحة بنفسها) يصل كملف نصي فيه كل تفاصيل الخطأ (الوقت، التحديث
+        # الذي سبّبه، نوع الاستثناء، والـ traceback الكامل) — بدل أن يضيع
+        # في سجلات الخادم فقط. المالك يُعيد توجيه هذا الملف عند أي عطل.
+        if OWNER_ID:
+            try:
+                import io as _io_err
+                import datetime as _dt_err
+                tb_text = traceback.format_exc()
+                try:
+                    update_repr = str(update)[:3000]
+                except Exception:
+                    update_repr = "تعذّر عرض تفاصيل التحديث"
+                report = (
+                    f"تقرير خطأ تلقائي\n"
+                    f"الوقت: {_dt_err.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
+                    f"نوع الخطأ: {type(err).__name__}\n"
+                    f"نص الخطأ: {err}\n"
+                    f"{'=' * 60}\n"
+                    f"التحديث المرتبط:\n{update_repr}\n"
+                    f"{'=' * 60}\n"
+                    f"Traceback الكامل:\n{tb_text}"
+                )
+                buf = _io_err.BytesIO(report.encode("utf-8"))
+                buf.name = f"error_{_dt_err.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
+                await context.bot.send_document(
+                    chat_id=OWNER_ID,
+                    document=buf,
+                    filename=buf.name,
+                    caption=f"❌ خطأ غير متوقع: {type(err).__name__}: {str(err)[:200]}",
+                )
+            except Exception as _notify_e:
+                logger.warning(f"⚠️ تعذّر إرسال ملف تشخيص الخطأ للمالك: {_notify_e}")
+
     app.add_error_handler(error_handler)
     app.post_init = post_init
 

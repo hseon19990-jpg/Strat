@@ -6610,6 +6610,26 @@ async def handle_json_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "\n".join(rot_lines), parse_mode=ParseMode.MARKDOWN
     )
 
+    # ── ملف تشخيص كامل بكل أسباب الفشل (فتح الحساب + التدوير) ──────────
+    if fail_list or rot_fail_phones:
+        _detail_lines = []
+        if fail_list:
+            _detail_lines.append(f"فشل فتح الحساب ({len(fail_list)}):")
+            _detail_lines.extend(f"  • {f_}" for f_ in fail_list)
+            _detail_lines.append("")
+        if rot_fail_phones:
+            _detail_lines.append(f"فشل التدوير بعد نجاح الفتح ({len(rot_fail_phones)}):")
+            for entry in rot_fail_phones:
+                phone_clean = entry.split(" ")[0]
+                reason = entry.split("تدوير: ")[-1] if "تدوير: " in entry else ""
+                _detail_lines.append(f"  • {phone_clean} — {reason}")
+        await send_failure_report_file(
+            context.bot, OWNER_ID,
+            title=f"تقرير فشل استيراد JSON — {doc.file_name or 'session.json'}",
+            lines=_detail_lines,
+            caption="📄 تفاصيل كل حالات الفشل — أرسله لمن يطوّر البوت عند الحاجة",
+        )
+
 async def handle_session_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """
     يستقبل ملف .session (SQLite) من المالك ويستورده مباشرةً.
@@ -6992,6 +7012,19 @@ async def handle_session_file(update: Update, context: ContextTypes.DEFAULT_TYPE
             f"⚠️ الجلسة القديمة لا تزال صالحة — يُنصح بإعادة الاستيراد"
         )
     await update.effective_message.reply_text(rot_report, parse_mode=ParseMode.MARKDOWN)
+    if not rot_ok:
+        await send_failure_report_file(
+            context.bot, OWNER_ID,
+            title=f"فشل تدوير الجلسة — {phone}",
+            lines=[
+                f"الملف: {fname}",
+                f"الصيغة: {detected_format}",
+                f"سبب فشل التدوير: {rot_res}",
+                f"ملاحظة الطرد: {kick_note.strip() or '(لا شيء)'}",
+                f"ملاحظة 2FA: {twofa_note.strip() or '(لا شيء)'}",
+            ],
+            caption=f"📄 تفاصيل فشل تدوير `{phone}` — أرسله لمن يطوّر البوت عند الحاجة",
+        )
 
 async def _import_one_session_bytes(
     raw_bytes: bytes,
@@ -7653,6 +7686,23 @@ async def handle_zip_file(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if len(rot_summary) > 4000:
         rot_summary = rot_summary[:3950] + "\n...(مقتطع)"
     await update.effective_message.reply_text(rot_summary, parse_mode=ParseMode.MARKDOWN)
+
+    # ── ملف تشخيص كامل بكل أسباب الفشل (فتح الحساب + التدوير) ──────────
+    if fail_list or rot_fail_list:
+        _detail_lines = []
+        if fail_list:
+            _detail_lines.append(f"فشل فتح الحساب ({len(fail_list)}):")
+            _detail_lines.extend(f"  • {f_}" for f_ in fail_list)
+            _detail_lines.append("")
+        if rot_fail_list:
+            _detail_lines.append(f"فشل التدوير بعد نجاح الفتح ({len(rot_fail_list)}):")
+            _detail_lines.extend(f"  • {_ph} — {_res}" for _ph, _res in rot_fail_list)
+        await send_failure_report_file(
+            context.bot, OWNER_ID,
+            title=f"تقرير فشل استيراد ZIP — {fname}",
+            lines=_detail_lines,
+            caption="📄 تفاصيل كل حالات الفشل — أرسله لمن يطوّر البوت عند الحاجة",
+        )
 
 async def handle_unsupported_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """شبكة أمان: تُستدعى لأي رسالة لا تحمل نصاً أو وصفاً (صورة/فيديو/ملصق بلا caption،
