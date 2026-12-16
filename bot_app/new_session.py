@@ -803,7 +803,14 @@ async def create_fresh_session(
                     "لم تُفعَّل الجلسة الجديدة بعد قبول التوكن (انتظرنا نحو 25 ثانية "
                     "إضافية). جرّب إرسال نفس الملف مرة أخرى — القبول نفسه لم يُسجّل "
                     "خطأً، فقد يكون تأخّراً مؤقتاً من تيليجرام.\n"
-                    f"تم إلغاء الجلسة الأصلية: {'✅' if not _old_alive else '❌ (لا تزال حيّة)'}"
+                    "تم طرد كل الجلسات: ❌ — السبب: لم تُنشأ جلسة جديدة أصلاً، فلم تُحاول حتى عملية الطرد\n"
+                    + (
+                        "تم إلغاء الجلسة الأصلية: ✅ — السبب: أصبحت غير صالحة رغم فشل التفعيل "
+                        "(غالباً بسبب تضارب توقيت مع محاولة أخرى على نفس الحساب)"
+                        if not _old_alive else
+                        "تم إلغاء الجلسة الأصلية: ❌ — السبب: لم تُطرَد بعد، وما زالت الجلسة "
+                        "الأصلية نفسها مُصرَّحاً لها كما هي"
+                    )
                 ),
             }
 
@@ -833,6 +840,7 @@ async def create_fresh_session(
         # ── طرد كل الجلسات الأخرى فور التفعيل، باستثناء الجلسة الجديدة ──
         kick_note = ""
         kicked_ok = False
+        kick_fail_reason = ""
         try:
             await asyncio.wait_for(new_client(ResetAuthorizationsRequest()), timeout=15)
             kicked_ok = True
@@ -841,12 +849,14 @@ async def create_fresh_session(
         except Exception as _ke:
             _ke_str = str(_ke).lower()
             if "too new" in _ke_str or "cannot be used to reset" in _ke_str:
-                kick_note = "⏳ الجلسة جديدة جداً على تيليجرام — سيُعاد طرد باقي الجلسات تلقائياً خلال دقائق."
+                kick_fail_reason = "تيليجرام يرفض الطرد لأن الجلسة الجديدة حديثة جداً (قيد مؤقت منه، وليس عطلاً بالبوت)"
+                kick_note = f"⏳ {kick_fail_reason} — سيُعاد طرد باقي الجلسات تلقائياً خلال دقائق."
                 asyncio.create_task(
                     _retry_kick_other_sessions(new_session_str, phone, notify_bot, notify_chat_id)
                 )
             else:
-                kick_note = f"⚠️ تعذّر طرد الجلسات الأخرى: {str(_ke)[:120]}"
+                kick_fail_reason = str(_ke)[:150]
+                kick_note = f"⚠️ تعذّر طرد الجلسات الأخرى — السبب: {kick_fail_reason}"
                 logger.debug("new_session: فشل طرد الجلسات فوراً للحساب %s: %s", phone or "?", _ke)
 
         # ── فحص فعلي: هل الجلسة الأصلية (الملف الذي استلمناه) أصبحت فعلاً
@@ -854,8 +864,27 @@ async def create_fresh_session(
         # تبقى حيّة مؤقتاً حتى تُنجز المهمة الخلفية) ──────────────────────
         old_still_alive = await _is_client_still_authorized(old_client)
         old_cancelled = not old_still_alive
-        status_kick_line = f"تم طرد كل الجلسات: {'✅' if kicked_ok else '❌'}"
-        status_cancel_line = f"تم إلغاء الجلسة الأصلية: {'✅' if old_cancelled else '❌'}"
+
+        if kicked_ok:
+            status_kick_line = "تم طرد كل الجلسات: ✅"
+        else:
+            status_kick_line = f"تم طرد كل الجلسات: ❌ — السبب: {kick_fail_reason or 'غير معروف'}"
+
+        if old_cancelled:
+            status_cancel_line = "تم إلغاء الجلسة الأصلية: ✅"
+        elif kicked_ok:
+            # نادر: الطرد نجح لكن الفحص الفوري أظهرها لا تزال مُصرَّحاً لها —
+            # غالباً تأخر بسيط في تحديث سيرفرات تيليجرام نفسها.
+            status_cancel_line = (
+                "تم إلغاء الجلسة الأصلية: ❌ — السبب: الطرد نجح لكن تيليجرام لم "
+                "يُحدِّث حالتها فوراً بعد (تأخر طبيعي من طرفه، تحقّق بعد قليل)"
+            )
+        else:
+            status_cancel_line = (
+                "تم إلغاء الجلسة الأصلية: ❌ — السبب: فشل الطرد أعلاه، فالجلسة "
+                "الأصلية بقيت ضمن الجلسات المُصرَّح لها حتى يُعاد طرده بنجاح"
+            )
+
         kick_note = f"{kick_note}\n{status_kick_line}\n{status_cancel_line}"
 
         if phone:
