@@ -740,6 +740,16 @@ async def _rotate_one_session(phone: str, old_session_str: str) -> tuple[bool, s
             logger.warning(f"rotate-otp: ⚠️ تعذّر إزالة 2FA للرقم {phone_clean}: {_2fa_rm_e}")
             twofa_was_active = False  # نعامله كأن ما فيه 2FA ونحاول
 
+        # ── طرد كل الجلسات الأخرى الآن، عبر الجلسة الأصلية، قبل إنشاء أي
+        # جلسة جديدة — بهذا الترتيب نتجنّب قيد "جلسة جديدة جداً" الذي يمنع
+        # أي عميل حديث الإنشاء من استدعاء ResetAuthorizationsRequest، لأن
+        # الجلسة الأصلية هنا مُصرَّح لها منذ مدة وليست جديدة أبداً.
+        try:
+            await asyncio.wait_for(old_client(ResetAuthorizationsRequest()), timeout=15)
+            logger.info(f"rotate-otp: ✅ طُردت كل الجلسات الأخرى عبر الجلسة الأصلية للرقم {phone_clean}")
+        except Exception as _kick_old_e:
+            logger.warning(f"rotate-otp: ⚠️ تعذّر الطرد عبر الجلسة الأصلية للرقم {phone_clean}: {_kick_old_e}")
+
         # ── طلب كود OTP عبر العميل الجديد ───────────────────────────────
         new_client = TelegramClient(StringSession(), int(TELEGRAM_API_ID), TELEGRAM_API_HASH)
         await asyncio.wait_for(new_client.connect(), timeout=20)
@@ -833,46 +843,16 @@ async def _rotate_one_session(phone: str, old_session_str: str) -> tuple[bool, s
         except Exception as _lo_e:
             logger.warning(f"rotate-otp: ⚠️ تعذّر log_out للجلسة القديمة للرقم {phone_clean}: {_lo_e}")
 
-        # ── إعادة تفعيل 2FA على الجلسة الجديدة بكلمة البوت الثابتة ─────
-        try:
-            _expected_2fa_change[phone] = time.time()
-            await asyncio.wait_for(
-                new_client.edit_2fa(new_password=OWNER_FIXED_2FA_PASSWORD, hint="Auto"),
-                timeout=20
+        # ── لا تُعاد تفعيل 2FA بعد الآن: الجلسة الجديدة تبقى بدون أي
+        # كلمة تحقّق بتاتاً (كانت أُزيلت مسبقاً أعلاه إن كانت موجودة، أو
+        # لم تكن مفعّلة أصلاً) — وتسجيل كل الجلسات الأخرى تم طرده مسبقاً
+        # عبر الجلسة الأصلية قبل إنشاء هذه الجلسة، فلا حاجة لأي طرد إضافي هنا.
+        with db_conn() as _c2fa_clear:
+            _c2fa_clear.execute(
+                "UPDATE number_stock SET twofa_password=NULL, auto_2fa_enabled=FALSE WHERE phone_number=%s",
+                (phone,)
             )
-            with db_conn() as _c2fa_set:
-                _c2fa_set.execute(
-                    "UPDATE number_stock SET twofa_password=%s, auto_2fa_enabled=TRUE WHERE phone_number=%s",
-                    (OWNER_FIXED_2FA_PASSWORD, phone)
-                )
-            logger.info(f"rotate-otp: ✅ تم تفعيل 2FA بالكلمة الثابتة للرقم {phone_clean}")
-        except Exception as _2fa_set_e:
-            logger.warning(f"rotate-otp: ⚠️ تعذّر إعادة تفعيل 2FA للرقم {phone_clean}: {_2fa_set_e}")
-
-        # ── طرد كل الجلسات الأخرى (بما فيها الملف الأصلي) ─────────────
-        _reset_ok = False
-        _reset_err = ""
-        for _attempt in range(10):
-            try:
-                await asyncio.wait_for(new_client(ResetAuthorizationsRequest()), timeout=15)
-                _reset_ok = True
-                logger.info(f"rotate-otp: ✅ الملف الأصلي أُلغي نهائياً للرقم {phone_clean} (محاولة {_attempt+1})")
-                break
-            except Exception as _ke:
-                _reset_err = str(_ke)
-                if "too new" in _reset_err or "cannot be used to reset" in _reset_err:
-                    logger.info(f"rotate-otp: جلسة جديدة جداً — انتظار 10 ث (محاولة {_attempt+1}/10)")
-                    await asyncio.sleep(10)
-                else:
-                    logger.warning(f"rotate-otp: ResetAuth خطأ للرقم {phone_clean}: {_ke}")
-                    break
-
-        if not _reset_ok:
-            # الجلسة الجديدة تعمل لكن الطرد فشل — نُرجع الجلسة الجديدة على الأقل
-            logger.warning(f"rotate-otp: ⚠️ ResetAuth فشل للرقم {phone_clean}: {_reset_err}")
-            return True, new_session_str
-
-        logger.info(f"rotate-otp: ✅ اكتمل التدوير الكامل للرقم {phone_clean} — الملف الأصلي تالف")
+        logger.info(f"rotate-otp: ✅ اكتمل التدوير الكامل للرقم {phone_clean} — الملف الأصلي تالف، والجلسة الجديدة بدون 2FA")
         return True, new_session_str
 
     except Exception as e:
