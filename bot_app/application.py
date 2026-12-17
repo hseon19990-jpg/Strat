@@ -1,1527 +1,1124 @@
-"""Part of the SMMMAIN Telegram bot.
+"""Telegram update routing and application setup."""
 
-This section is loaded with the shared compatibility namespace so existing
-handlers can continue to call each other while the code stays separated by
-domain.
-"""
-from .referrals import run_referral_tasks_job
-from .users import award_weekly_top_referrers_job
-from .reaction_operations import run_reaction_ops_job
-from .funding_boost import run_funding_boost_job
-from .external_bot_link import run_external_bot_link_job, EXTERNAL_LINK_INTERVAL_SECONDS
-from .raksh_system.common import cleanup_expired_raksh_channel_memberships
-from .storage_cleanup import cleanup_transient_storage_job
-from .new_session import auto_clone_session_entry
-from types import SimpleNamespace
-from . import shared as _shared
-globals().update({key: value for key, value in vars(_shared).items() if not key.startswith("__")})
-from telegram.ext import ExtBot, Updater
+from telegram_bot.core import *
+from telegram_bot.members import *
+from telegram_bot.owner import *
+from telegram_bot.approvals import *
+from telegram_bot.store import *
+from telegram_bot.volunteer import *
+from telegram_bot.admin_levels import *
+from telegram_bot.invite_sup import *
+from telegram_bot.member_audit import *
+from telegram_bot.imap_audit import *
+from telegram_bot.ai_help import *
+from telegram_bot.locales import TRANSLATIONS
 
-class ResilientExtBot(ExtBot):
-    """Let polling handle Telegram bootstrap retries instead of blocking on getMe()."""
+from telegram_bot.members import restore_leave_checks
 
-    @property
-    def id(self) -> int:
-        # Application.start() uses bot.id only for asyncio task names. Keep
-        # startup non-blocking until the background getMe() call succeeds.
-        return self._bot_user.id if self._bot_user is not None else 0
+import os as _os
+import logging as _logging
+from telegram.request import HTTPXRequest as _HTTPXRequest
 
-    @property
-    def username(self) -> str:
-        # Some legacy handlers read bot.username while polling is starting.
-        # ExtBot normally raises until getMe() has populated _bot_user; return
-        # an empty value instead so a temporary Telegram/API delay cannot
-        # crash the update handler.
-        return self._bot_user.username if self._bot_user is not None else ""
+_wd_logger = _logging.getLogger("bot.watchdog")
 
-    async def initialize(self) -> None:
-        if getattr(self, "_initialized", False):
-            return
-        if self.rate_limiter:
-            await self.rate_limiter.initialize()
-        await asyncio.gather(self._request[0].initialize(), self._request[1].initialize())
-        self._initialized = True
+# Force IPv4 for all outgoing connections. Some hosts have a broken IPv6 route to
+# api.telegram.org, which shows up as read timeouts / connection resets.
+# Set FORCE_IPV4=0 in the environment to disable.
+import socket as _socket
+if _os.environ.get("FORCE_IPV4", "1") != "0":
+    _orig_getaddrinfo = _socket.getaddrinfo
 
-class ResilientUpdater(Updater):
-    """Start polling without blocking on a temporary Telegram outage."""
+    def _ipv4_only_getaddrinfo(host, port, family=0, *args, **kwargs):
+        return _orig_getaddrinfo(host, port, _socket.AF_INET, *args, **kwargs)
 
-    async def _bootstrap(self, *args, **kwargs) -> None:
-        # Clear the webhook once before polling when Telegram responds quickly.
-        # A slow API must not hold the whole application; the background retry
-        # task in post_init continues cleanup after polling has started.
+    _socket.getaddrinfo = _ipv4_only_getaddrinfo
+# Optional relay for api.telegram.org (e.g. a Cloudflare Worker). Leave unset to connect directly.
+_TG_API_BASE = _os.environ.get("TELEGRAM_API_BASE", "").strip().rstrip("/")
+_WATCHDOG_FAILS = {"n": 0}
+_WATCHDOG_MAX_FAILS = 5  # x 60s = ~5 minutes without reaching Telegram -> restart
+
+
+def _wait_for_telegram():
+    """Block at startup until api.telegram.org answers getMe (instead of crashing)."""
+    import time as _t, json as _j
+    import urllib.request as _ur, urllib.error as _ue
+    url = f"{_TG_API_BASE or 'https://api.telegram.org'}/bot{BOT_TOKEN}/getMe"
+    attempt = 0
+    while True:
+        attempt += 1
         try:
-            await asyncio.wait_for(
-                self.bot.delete_webhook(
-                    drop_pending_updates=True,
-                ),
-                timeout=10,
-            )
-            logger.info("✅ Webhook cleanup completed before polling")
-        except asyncio.TimeoutError:
-            logger.warning("⚠️ Webhook cleanup timed out; polling starts and background retry continues")
-        except (TimedOut, NetworkError) as e:
-            logger.warning(f"⚠️ Webhook cleanup delayed: {e}; polling starts and background retry continues")
-        except Exception as e:
-            logger.warning(f"⚠️ Webhook cleanup failed: {e}; polling starts and background retry continues")
-
-async def sync_raksh_bot_commands(bot) -> None:
-    """يحدّث اسم أمر الرشق في قائمة تيليجرام فور تغيير الاسم."""
-    label = get_raksh_accounts_label()
-    await bot.set_my_commands([
-        BotCommand("start", "🏠 القائمة الرئيسية"),
-        BotCommand("raksh", f"🔥 {label}"),
-    ])
-    if OWNER_ID:
-        await bot.set_my_commands(
-            [
-                BotCommand("start", "🏠 القائمة الرئيسية"),
-                BotCommand("admin", "⚙️ لوحة المالك"),
-                BotCommand("addpoints", "💰 إضافة/خصم نقاط لمستخدم"),
-                BotCommand("broadcast", "📢 إرسال رسالة جماعية"),
-                BotCommand("status", "🔍 فحص حالة طلب"),
-                BotCommand("compensate_partial", "💰 تعويض أصحاب الطلبات الجزئية"),
-                BotCommand("refund_mandatory", "🔁 استرجاع تمويلات الاشتراك الإجباري"),
-                BotCommand("testai", "🧪 اختبار مفاتيح AI"),
-                BotCommand("raksh", f"🔥 {label}"),
-            ],
-            scope=BotCommandScopeChat(chat_id=OWNER_ID),
-        )
-
-# ─── استيراد نظام الرشق الجديد من داخل حزمة bot_app ────────────────────────
-from .raksh_system import (
-    cmd_raksh,
-    handle_raksh_callback,
-    raksh_pre_checkout,
-    raksh_successful_payment,
-    resume_raksh_orders_job,
-    recover_raksh_orders_on_startup,
-)
-
-async def pre_checkout_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """يوجّه استعلام الدفع إلى معالجه حسب نوع الفاتورة."""
-    payload = update.pre_checkout_query.invoice_payload or ""
-    if payload.startswith("raksh_stars:"):
-        await raksh_pre_checkout(update, context)
-    elif payload.startswith("tgnum_stars:"):
-        await tgnum_pre_checkout(update, context)
-    elif payload.startswith("wheel_stars:"):
-        await wheel_pre_checkout(update, context)
-    elif payload.startswith(STARMKT_PAYLOAD_PREFIX):
-        await starmkt_pre_checkout(update, context)
-    elif payload.startswith(CHEAPSESS_PAYLOAD_PREFIX):
-        await cheapsess_pre_checkout(update, context)
-    else:
-        await pre_checkout(update, context)
+            with _ur.urlopen(url, timeout=15) as r:
+                if _j.loads(r.read().decode()).get("ok"):
+                    _wd_logger.info("Telegram reachable (attempt %s).", attempt)
+                    return
+        except _ue.HTTPError as exc:
+            if exc.code in (401, 404):
+                raise SystemExit("❌ BOT_TOKEN غير صالح (Unauthorized). حدّث التوكن في Railway.")
+            _wd_logger.warning("Telegram getMe HTTP %s (attempt %s)", exc.code, attempt)
+        except Exception as exc:
+            _wd_logger.warning("Telegram unreachable (attempt %s): %r", attempt, exc)
+        _t.sleep(min(30, 3 + attempt * 2))
 
 
-async def successful_payment_router(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """يوجّه إشعار الدفع الناجح إلى معالجه حسب نوع الفاتورة."""
-    payload = update.message.successful_payment.invoice_payload or ""
-    if payload.startswith("raksh_stars:"):
-        await raksh_successful_payment(update, context)
-    elif payload.startswith("tgnum_stars:"):
-        await tgnum_successful_payment(update, context)
-    elif payload.startswith("wheel_stars:"):
-        await wheel_successful_payment(update, context)
-    elif payload.startswith(STARMKT_PAYLOAD_PREFIX):
-        await starmkt_successful_payment(update, context)
-    elif payload.startswith(CHEAPSESS_PAYLOAD_PREFIX):
-        await cheapsess_successful_payment(update, context)
-    else:
-        await successful_payment(update, context)
+async def _global_error_handler(update, context):
+    err = context.error
+    if "Message is not modified" in str(err):
+        return
+    _wd_logger.error("Unhandled error: %r", err, exc_info=err)
 
 
-async def cmd_set_button_emoji(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """يحفظ Custom Emoji مدفوعاً كأيقونة لزر معيّن."""
-    user = update.effective_user
-    if not user or user.id != OWNER_ID:
-        await update.effective_message.reply_text("⛔ هذا الأمر للمالك فقط.")
+async def _watchdog_job(context):
+    """Exit the process if Telegram is unreachable so Railway restarts it."""
+    try:
+        await context.bot.get_me(read_timeout=15, connect_timeout=10, pool_timeout=10)
+        _WATCHDOG_FAILS["n"] = 0
+    except Exception as exc:
+        _WATCHDOG_FAILS["n"] += 1
+        _wd_logger.warning("Watchdog: Telegram unreachable (%s/%s): %r",
+                           _WATCHDOG_FAILS["n"], _WATCHDOG_MAX_FAILS, exc)
+        if _WATCHDOG_FAILS["n"] >= _WATCHDOG_MAX_FAILS:
+            _wd_logger.error("Watchdog: restarting process.")
+            _os._exit(1)
+
+
+# ==================== TEXT INPUT ROUTER ====================
+async def text_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not update.message or not update.message.text:
         return
 
-    action_value = (context.args[0] if context.args else "").strip()
-    entities = update.effective_message.entities or []
-    custom_emoji_ids = [
-        str(getattr(entity, "custom_emoji_id", ""))
-        for entity in entities
-        if getattr(entity, "type", "") == "custom_emoji"
-        and str(getattr(entity, "custom_emoji_id", "")).isdigit()
-    ]
-    if not action_value or not custom_emoji_ids:
-        await update.effective_message.reply_text(
-            "🎨 الاستخدام:\n"
-            "أرسل الأمر ثم اسم الزر وبعده Premium Custom Emoji في نفس الرسالة.\n\n"
-            "مثال: /setbuttonemoji services_menu ⭐\n"
-            "الأسماء الشائعة: services_menu, collect_points, charge_points, "
-            "my_info, my_numbers, referral, main_menu"
-        )
+    text = update.message.text.strip()
+    user_id = update.effective_user.id
+
+    if not await maintenance_access_allowed(update):
+        return
+    if not await check_forced_channel(update, context):
         return
 
-    custom_emoji_id = custom_emoji_ids[0]
-    _shared.save_button_custom_emoji(action_value, custom_emoji_id)
-    await update.effective_message.reply_text(
-        f"✅ تم ربط الأيقونة المميزة بالزر: {action_value}\n"
-        "أعد فتح القائمة لرؤيتها."
+    # ═══ 0--. طلب خدمة رشق (الكمية ← الرابط) ═══
+    if isinstance(context.user_data.get("smm_flow"), dict):
+        from telegram_bot.smm_order import smm_handle_text
+        if await smm_handle_text(update, context):
+            return
+
+    # ═══ 0-. إكمال مهام (إضافة قناة / شحن نجوم) ═══
+    if isinstance(context.user_data.get("task_flow"), dict):
+        from telegram_bot.tasks import task_handle_text
+        if await task_handle_text(update, context):
+            return
+
+    # ═══ 0. Crypto withdrawal flow ═══
+    crypto_state = context.user_data.get("crypto_withdraw")
+    if crypto_state:
+        stage = crypto_state.get("stage")
+        if stage == "awaiting_wallet":
+            from telegram_bot.store import crypto_handle_wallet
+            await crypto_handle_wallet(update, context)
+            return
+        if stage == "awaiting_binance_id":
+            from telegram_bot.store import crypto_handle_binance_id
+            await crypto_handle_binance_id(update, context)
+            return
+        if stage == "awaiting_amount":
+            from telegram_bot.store import crypto_amount_input
+            if await crypto_amount_input(update, context):
+                return
+
+    # ═══ 0b. Master & balances purchase (quantity in units) ═══
+    master_state = context.user_data.get("master_balance")
+    if master_state and master_state.get("stage") == "awaiting_quantity":
+        from telegram_bot.store import master_quantity_input
+        if await master_quantity_input(update, context):
+            return
+
+    # ═══ 0c. NEW: Master rate editing (owner only) ═══
+    mode = context.user_data.get("mode", "")
+    if mode.startswith("master_rate_"):
+        from telegram_bot.owner import handle_master_rate_input
+        await handle_master_rate_input(update, context); return
+    if mode == "hold_hours_input":
+        from telegram_bot.owner import handle_hold_hours_input
+        await handle_hold_hours_input(update, context); return
+
+    # ═══ 0d. Owner IMAP audit (email:app_password list) ═══
+    if mode == IMAP_AUDIT_MODE:
+        await handle_imap_text(update, context); return
+
+    # ═══ 0e-2. المالك يكتب ملاحظات الذكاء الاصطناعي ═══
+    if context.user_data.get("ai_notes_step") == "notes":
+        await handle_ai_notes_input(update, context); return
+
+    # ═══ 0e-1. المالك يضيف مفتاح الذكاء الاصطناعي ═══
+    if context.user_data.get("ai_key_step") == "key":
+        await handle_ai_key_input(update, context); return
+
+    # ═══ 0e. اسأل الذكاء الاصطناعي ═══
+    if context.user_data.get("step") == AI_STEP:
+        await handle_ask_ai_input(update, context); return
+
+    # ═══ 1. API management input ═══
+    if context.user_data.get("api_add_step") == "key":
+        await handle_api_key_input(update, context); return
+
+    # ═══ 2. Global withdraw limits (owner) ═══
+    mode = context.user_data.get("mode")
+    if mode in ("withdraw_set_min", "withdraw_set_max"):
+        await handle_withdraw_input(update, context); return
+
+    # ═══ 3. Daily gift settings (owner) ═══
+    if mode in ("daily_gift_set_emails", "daily_gift_set_reward"):
+        await handle_daily_gift_input(update, context); return
+
+    # ═══ 3b. Admin volunteer conditions (owner) ═══
+    if mode == "volunteer_set_value":
+        await handle_volunteer_input(update, context); return
+    if mode == "volunteer_set_contact":
+        await handle_volunteer_contact_input(update, context); return
+
+    # ═══ 3c. Admin levels (owner) ═══
+    if mode == "alvl_input":
+        await handle_admin_level_input(update, context); return
+
+    # ═══ 4. Store flow (buy_flow / legacy) ═══
+    if context.user_data.get("buy_flow"):
+        await handle_purchase_message(update, context); return
+    if user_id in PENDING_PURCHASES:
+        await handle_purchase_message(update, context); return
+
+    # ═══ 5. Store action (add_category, add_service_*, set_channel, إلخ) ═══
+    store_action = str(context.user_data.get("store_action", "") or "")
+    if store_action:
+        await handle_store_input(update, context); return
+
+    # ═══ 6. Sell new email flow ═══
+    sell_step = context.user_data.get("step")
+    if sell_step == "sell_new_email_totp":
+        await handle_sell_new_email_totp(update, context); return
+    if sell_step == "sell_new_email_app_pass":
+        await handle_sell_new_email_app_pass(update, context); return
+
+    # ═══ 7. Support link input ═══
+    if context.user_data.get("step") == "support_link_input":
+        await handle_support_link_input(update, context); return
+
+    # ═══ 8. TG-Lion search ═══
+    if "tg_lion_search_page" in context.user_data:
+        await tg_lion_search_country_input(update, context); return
+
+    # ═══ 9. Contest build ═══
+    if context.user_data.get("contest_build_step"):
+        if user_id != OWNER_ID:
+            return
+        await handle_contest_build_input(update, context); return
+
+    # ═══ 10. Account session (add_account_step) ═══
+    session = SESSIONS.get(user_id)
+    if session and session.step:
+        admin_steps = ("admin_approval_step", "step", "mode", "store_action",
+                       "contest_build_step")
+        has_admin_step = any(context.user_data.get(k) for k in admin_steps)
+        if not has_admin_step:
+            await add_account_step(update, context); return
+
+    # ═══ 11. Admin approval ═══
+    admin_approval_step = context.user_data.get("admin_approval_step")
+    if admin_approval_step == "waiting_totp":
+        await handle_admin_totp_input(update, context); return
+    if admin_approval_step == "waiting_app_pass":
+        await handle_admin_app_pass_input(update, context); return
+    if admin_approval_step == "editing_totp":
+        await handle_admin_edit_totp_input(update, context); return
+    if admin_approval_step == "editing_price":
+        await handle_admin_edit_price_input(update, context); return
+    if admin_approval_step == "waiting_recovery_email":
+        await handle_admin_recovery_input(update, context); return
+    if admin_approval_step == "waiting_acceptance_choice":
+        await prompt_admin_acceptance_choice(
+            update, context,
+            context.user_data.get("admin_completing_uid"),
+            context.user_data.get("admin_completing_index"))
+        return
+
+    # ═══ 12. Add admin input ═══
+    if context.user_data.get("step") == "add_admin_input":
+        await handle_add_admin_input(update, context); return
+
+    # ═══ 13. Various step inputs ═══
+    step = context.user_data.get("step")
+    if step == "check_email_input":
+        await handle_check_email_input(update, context); return
+    if step == "reject_reason_text":
+        await handle_reject_reason_text(update, context); return
+    if step == "extraction_remove_input":
+        await handle_extraction_remove_input(update, context); return
+    if step == "reject_approved_reason_text":
+        await handle_reject_approved_reason_text(update, context); return
+    if step == "deduct_points_input":
+        await handle_deduct_points_input(update, context); return
+    if step == "give_points_input":
+        await handle_give_points_input(update, context); return
+    if step == "give_points_by_id_input" or step == "deduct_points_by_id_input":
+        await handle_points_by_id_input(update, context); return
+    if step == "balance_trace_input":
+        await handle_balance_trace_input(update, context); return
+    if step == "check_member_input":
+        await handle_member_check_input(update, context); return
+    if step == MEMBER_AUDIT_STEP:
+        await handle_member_audit_input(update, context); return
+    if step == "editing_field":
+        await handle_edit_field_input(update, context); return
+
+    # ═══ 13b. Search orders input (owner) ═══
+    if step == "search_orders_input":
+        await handle_search_orders_input(update, context); return
+
+    # ═══ 14. Approval TOTP / App Pass ═══
+    approval_step = context.user_data.get("approval_step")
+    if approval_step == "waiting_totp":
+        await handle_approval_totp(update, context); return
+    if approval_step == "waiting_app_pass":
+        await handle_approval_app_pass(update, context); return
+
+    # ═══ 15. Tier price ═══
+    if mode == "set_tier_price":
+        if user_id != OWNER_ID: return
+        try:
+            price = float(text)
+            if price <= 0:
+                await update.message.reply_text("⚠️ السعر > 0!")
+                return
+            tier = context.user_data.get("setting_tier")
+            acc_type = context.user_data.get("setting_type", "old")
+            if tier and acc_type:
+                config = load_config()
+                config[f"{acc_type}_tier_{tier}_price"] = price
+                save_config(config)
+                await update.message.reply_text(f"✅ تم تحديث سعر المستوى {tier} ({acc_type}): ${price:.2f}")
+                context.user_data.pop("mode", None)
+                context.user_data.pop("setting_tier", None)
+                context.user_data.pop("setting_type", None)
+                await set_tier_prices(update, context)
+        except ValueError:
+            await update.message.reply_text("⚠️ أرسل رقماً.")
+        return
+
+    # ═══ 16a. مشرفو الدعوة (المالك) ═══
+    if mode in INVSUP_MODES:
+        await handle_invsup_input(update, context)
+        return
+
+    # ═══ 16b. إعدادات إحالة البوت الأول ═══
+    if mode in {"set_ref2_bonus", "set_ref2_link", "set_ref2_api", "set_ref2_referrer", "set_ref2_taskkey"}:
+        await handle_ref2_setting_input(update, context, mode, text)
+        return
+
+    # ═══ 16c. مسابقة الإحالات ═══
+    if mode in {"rc_prizes", "rc_days", "rc_extend", "rc_target", "rc_min", "rc_desc", "rc_assign", "rc_ban", "rc_unban"}:
+        await handle_rc_input(update, context, mode, text)
+        return
+
+    # ═══ 17. Fallback: session step ═══
+    if session and session.step:
+        await add_account_step(update, context)
+        return
+
+
+async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await maintenance_access_allowed(update):
+        return
+    # نسجّل المستخدم والإحالة قبل بوابة القنوات حتى لا يضيع الكود.
+    payload = context.args[0] if context.args and context.args[0] else ""
+    notice = register_start(update.effective_user.id, payload)
+    if not await check_forced_channel(update, context):
+        return
+    clear_edit_state(context)
+    if context.user_data.get("mode") == IMAP_AUDIT_MODE:
+        context.user_data.pop("mode", None)
+    SESSIONS.pop(update.effective_user.id, None)
+    save_sessions()
+    if notice:
+        await update.message.reply_text(notice)
+    if await process_pending_referrals(update, context):
+        return
+    await main_menu(update, context)
+
+
+async def buy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await maintenance_access_allowed(update):
+        return
+    await withdraw_store(update, context)
+
+
+# ==================== ROUTER ====================
+async def router(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if not query:
+        return
+    data = query.data
+    if data == "noop":
+        await query.answer()
+        return
+    if not await maintenance_access_allowed(update):
+        return
+    await query.answer()
+    if not await check_forced_channel(update, context):
+        return
+
+    if data == "main_menu":
+        await main_menu(update, context)
+    elif data == "language_menu":
+        await language_menu(update, context)
+    elif data == "ask_ai":
+        await ask_ai_start(update, context)
+    elif data == "ai_settings":
+        await ai_settings_menu(update, context)
+    elif data == "ai_notes_start":
+        await ai_notes_start(update, context)
+    elif data == "ai_key_start":
+        await ai_key_start(update, context)
+    elif data == "ai_key_test":
+        await ai_key_test(update, context)
+    elif data == "ai_key_delete":
+        await ai_key_delete(update, context)
+    elif data.startswith("set_language:"):
+        await set_language_handler(update, context)
+    elif data == "daily_gift_view":
+        await daily_gift_view(update, context)
+    elif data == "add_account":
+        await add_account_start(update, context)
+    elif data == "sell_new_email":
+        await sell_new_email_start(update, context)
+    elif data == "sell_new_email_complete":
+        await sell_new_email_complete(update, context)
+    elif data == "sell_new_email_finish_prompt":
+        await sell_new_email_finish_prompt(update, context)
+    elif data == "sell_new_email_finish_confirm":
+        await sell_new_email_finish_confirm(update, context)
+    elif data == "sell_new_email_cancel":
+        await sell_new_email_cancel(update, context)
+    elif data == "sell_new_email_finish":
+        await sell_new_email_finish(update, context)
+    elif data.startswith("sell_show_video:"):
+        await sell_show_video(update, context)
+
+    # ═══ Resume saved sell-new sessions ═══
+    elif data == "resume_sell_new":
+        await resume_sell_new_session(update, context)
+    elif data.startswith("resume_sell_pick:"):
+        await resume_sell_pick(update, context)
+
+    # ═══ Crypto withdrawals ═══
+    elif data == "crypto_withdraw_menu":
+        await crypto_withdraw_menu(update, context)
+    elif data.startswith("crypto_pick:"):
+        await crypto_pick_network(update, context)
+
+    # ═══ Master & balances ═══
+    elif data == "master_balances_menu":
+        await master_balances_menu(update, context)
+    elif data.startswith("master_pick:"):
+        await master_pick(update, context)
+    elif data.startswith("complete_order:"):
+        await complete_order_callback(update, context)
+    elif data.startswith("confirm_complete_order:"):
+        await confirm_complete_order(update, context)
+
+    # ═══ Withdraw methods on/off (owner) ═══
+    elif data.startswith("imap_review:"):
+        await imap_review_list(update, context)
+    elif data.startswith("imap_rv:"):
+        await imap_review_detail(update, context)
+    elif data.startswith("imap_ok:"):
+        await imap_review_accept(update, context)
+    elif data.startswith("imap_no:"):
+        await imap_review_reject_start(update, context)
+    elif data.startswith("imap_no_r:"):
+        await imap_review_reject_do(update, context)
+    elif data == "hold_hours_settings":
+        await hold_hours_settings(update, context)
+    elif data == "hold_hours_edit":
+        await hold_hours_edit(update, context)
+    elif data == "hold_hours_apply":
+        await hold_hours_apply(update, context)
+    elif data == "hold_hours_apply_do":
+        await hold_hours_apply_do(update, context)
+    elif data == "wd_methods":
+        await withdraw_methods_settings(update, context)
+    elif data.startswith("wd_toggle:"):
+        await toggle_withdraw_method(update, context)
+
+    # ═══ NEW: Master rate settings (owner) ═══
+    elif data == "master_rate_settings":
+        await master_rate_settings(update, context)
+    elif data.startswith("master_edit_rate:"):
+        await master_edit_rate(update, context)
+
+    # ═══ NEW: Recompletion of rejected email ═══
+    elif data.startswith("owner_recomplete:"):
+        set_query_data(query, "rej_requeue:" + data.split(":", 1)[1])
+        await rej_requeue(update, context)
+
+    elif data.startswith("old_continue:"):
+        await old_email_continue(update, context)
+    elif data.startswith("old_finish:"):
+        await old_email_finish(update, context)
+
+    elif data == "cancel":
+        await add_account_cancel(update, context)
+    elif data.startswith("complete_more:"):
+        await complete_more_callback(update, context)
+    elif data.startswith("finish_request:"):
+        await finish_request_callback(update, context)
+    elif data.startswith("back_to_offer:"):
+        await back_to_offer_callback(update, context)
+    elif data == "my_wallet":
+        await my_wallet(update, context)
+    elif data == "my_transactions":
+        await my_transactions(update, context)
+    elif data == "my_accounts":
+        await my_accounts(update, context)
+    elif data == "top_sellers" or data == "top_sellers_owner":
+        await top_sellers_view(update, context)
+    elif data == "rejected_emails":
+        await view_member_rejected_emails(update, context)
+    elif data == "tutorials":
+        await tutorials(update, context)
+    elif data.startswith("play_video:"):
+        await play_video(update, context)
+    elif data.startswith("show_video:"):
+        await show_video_in_add(update, context)
+    elif data == "owner_panel":
+        await owner_panel(update, context)
+    elif data == "imap_check_menu" or data.startswith("imapx:"):
+        await imap_check_callback(update, context)
+    elif data == "maintenance_toggle":
+        await toggle_maintenance(update, context)
+    elif data == "support_link_settings":
+        await support_link_settings(update, context)
+    elif data == "support_link_cancel":
+        await cancel_support_link(update, context)
+    elif data == "support_link_unavailable":
+        await query.edit_message_text(
+            "ℹ️ لم يضبط المالك رابط الدعم بعد.",
+            reply_markup=kb_single("🔙 القائمة الرئيسية", "main_menu"))
+    elif data == "withdraw_settings":
+        await withdraw_settings(update, context)
+    elif data == "withdraw_set_min":
+        await withdraw_set_min(update, context)
+    elif data == "withdraw_set_max":
+        await withdraw_set_max(update, context)
+    elif data == "withdraw_clear_limits":
+        await withdraw_clear_limits(update, context)
+    elif data == "daily_gift_settings":
+        await daily_gift_settings(update, context)
+    elif data == "daily_gift_stats":
+        await daily_gift_stats(update, context)
+    elif data == "daily_gift_toggle":
+        await daily_gift_toggle(update, context)
+    elif data == "daily_gift_set_emails":
+        await daily_gift_set_emails(update, context)
+    elif data == "daily_gift_set_reward":
+        await daily_gift_set_reward(update, context)
+    elif data == "volunteer_menu":
+        await volunteer_menu(update, context)
+    elif data == "volunteer_free":
+        await volunteer_free(update, context)
+    elif data == "volunteer_paid":
+        await volunteer_paid(update, context)
+    elif data.startswith("volunteer_contact:"):
+        await volunteer_contact_start(update, context)
+    elif data == "volunteer_benefits":
+        await volunteer_benefits(update, context)
+    elif data == "volunteer_request":
+        await volunteer_request(update, context)
+    elif data.startswith("volunteer_approve:"):
+        await volunteer_approve(update, context)
+    elif data.startswith("volunteer_reject:"):
+        await volunteer_reject(update, context)
+    elif data == "volunteer_pending_list":
+        await volunteer_pending_list(update, context)
+    elif data == "volunteer_settings":
+        await volunteer_settings(update, context)
+    elif data.startswith("volunteer_set:"):
+        await volunteer_set_start(update, context)
+    elif data == "contest_menu":
+        await contest_menu(update, context)
+    elif data == "contest_create_start":
+        await contest_create_start(update, context)
+    elif data == "contest_add_tier":
+        await contest_add_tier(update, context)
+    elif data == "contest_finalize":
+        await contest_finalize(update, context)
+    elif data == "contest_stop":
+        await contest_stop(update, context)
+    elif data == "contest_stats":
+        await contest_stats(update, context)
+    elif data == "sales_total":
+        await sales_total_view(update, context)
+    elif data == "sales_during_contest":
+        await sales_during_contest_view(update, context)
+    elif data == "member_audit_start":
+        await member_audit_start(update, context)
+    elif data.startswith("member_audit_run:"):
+        await member_audit_rerun(update, context)
+    elif data == "invsup_panel" or data.startswith("invsup_"):
+        await invsup_router(update, context)
+    elif data.startswith("alvl_"):
+        await admin_levels_router(update, context)
+    elif data == "admin_management":
+        await admin_management(update, context)
+    elif data == "recovery_admins_menu":
+        await recovery_admins_menu(update, context)
+    elif data.startswith("recovery_admin_toggle:"):
+        await recovery_admin_toggle(update, context)
+    elif data.startswith("recovery_trust_toggle:"):
+        await recovery_trust_toggle(update, context)
+    elif data == "add_admin":
+        await add_admin_start(update, context)
+    elif data == "remove_admin_menu":
+        await remove_admin_menu(update, context)
+    elif data.startswith("remove_admin_execute:"):
+        await remove_admin_execute(update, context)
+    elif data == "admin_panel":
+        await admin_panel(update, context)
+    elif data == "admin_settings":
+        await admin_settings(update, context)
+    elif data.startswith("admin_requests"):
+        await admin_requests(update, context)
+    elif data.startswith("admin_request_detail:"):
+        await admin_request_detail(update, context)
+    elif data.startswith("rej_view:") or data.startswith("admin_rejected_detail:") or data.startswith("rejected_detail:"):
+        await rejected_detail(update, context)
+    elif data.startswith("rej_complete:"):
+        await rej_complete(update, context)
+    elif data.startswith("rej_accept:"):
+        await rej_accept(update, context)
+    elif data.startswith("rej_reject:"):
+        await rej_reject(update, context)
+    elif data.startswith("rej_final:"):
+        await rej_final(update, context)
+    elif data.startswith("rej_requeue:"):
+        await rej_requeue(update, context)
+    elif data.startswith("rej_delete:"):
+        await rej_delete(update, context)
+    elif data.startswith("admin_rejected:") or data.startswith("admin_rejected_t:"):
+        await admin_rejected_requests(update, context)
+    elif data.startswith("admin_recovery_start:"):
+        await admin_recovery_start(update, context)
+    elif data.startswith("admin_recovery_check:"):
+        await admin_recovery_check(update, context)
+    elif data.startswith("admin_recovery_reset:"):
+        await admin_recovery_reset(update, context)
+    elif data.startswith("admin_recovery_skip:"):
+        await admin_recovery_skip(update, context)
+    elif data.startswith("admin_recovery_own:"):
+        await admin_recovery_own(update, context)
+    elif data.startswith("admin_logout_ans:"):
+        await admin_logout_answer(update, context)
+    elif data.startswith("admin_recovery_finish_ok:"):
+        await admin_recovery_finish_ok(update, context)
+    elif data.startswith("admin_recovery_finish:"):
+        await admin_recovery_finish(update, context)
+    elif data == "recovery_accounts_menu":
+        await recovery_accounts_menu(update, context)
+    elif data.startswith("rec_acc:"):
+        await recovery_accounts_list(update, context)
+    elif data.startswith("rec_export:"):
+        await recovery_accounts_export(update, context)
+    elif data.startswith("rec_all:"):
+        await recovery_all_accounts_list(update, context)
+    elif data.startswith("rec_all_export:"):
+        await recovery_all_accounts_export(update, context)
+    elif data.startswith("recovery_perm_menu:"):
+        await recovery_perm_menu(update, context)
+    elif data.startswith("recovery_perm_toggle:"):
+        await recovery_perm_toggle(update, context)
+    elif data.startswith("admin_complete_start:"):
+        await admin_complete_start(update, context)
+    elif data.startswith("admin_accept_auto:") or data.startswith("admin_accept_leave:"):
+        await admin_accept_completed(update, context)
+    elif data.startswith("admin_completion_cancel:"):
+        await admin_completion_cancel(update, context)
+    elif data.startswith("admin_show_code:"):
+        await admin_show_code(update, context)
+    elif data.startswith("admin_edit_totp:"):
+        await admin_edit_totp_start(update, context)
+    elif data.startswith("admin_edit_price:"):
+        await admin_edit_price_start(update, context)
+    elif data == "totp_editors_menu":
+        await totp_editors_menu(update, context)
+    elif data.startswith("totp_editor_toggle:"):
+        await totp_editor_toggle(update, context)
+    elif data.startswith("admin_send_code:"):
+        await admin_send_code(update, context)
+    elif data == "balance_trace":
+        await balance_trace_start(update, context)
+    elif data.startswith("balance_trace_for:"):
+        await balance_trace_for(update, context)
+    elif data == "check_member":
+        await check_member(update, context)
+    elif data == "check_email_by_address":
+        await check_email_by_address(update, context)
+    elif data == "search_orders_menu":
+        await search_orders_menu(update, context)
+    elif data == "set_tier_prices":
+        await set_tier_prices(update, context)
+    elif data.startswith("set_tier:"):
+        await set_tier(update, context)
+    elif data == "approval_requests":
+        await approval_requests(update, context)
+    elif data.startswith("view_pending"):
+        await view_pending_requests(update, context)
+    elif data.startswith("view_approved"):
+        await view_approved_requests(update, context)
+    elif data.startswith("view_rejected"):
+        await view_rejected_requests(update, context)
+    elif data.startswith("pending_detail:"):
+        await pending_detail(update, context)
+    elif data.startswith("complete_request_owner:"):
+        await complete_request_owner(update, context)
+    elif data.startswith("auto_verify:"):
+        await auto_verify_account(update, context)
+    elif data.startswith("approved_detail:"):
+        await approved_detail(update, context)
+    elif data.startswith("reject_approved:"):
+        await reject_approved_start(update, context)
+    elif data.startswith("reject_approved_reason:"):
+        await execute_reject_approved_reason(update, context)
+    elif data.startswith("new_totp_code:"):
+        await new_totp_code(update, context)
+    elif data.startswith("deduct_points:"):
+        await deduct_points(update, context)
+    elif data.startswith("give_points:"):
+        await give_points(update, context)
+    elif data == "points_management":
+        await points_management(update, context)
+    elif data == "give_points_by_id":
+        await give_points_by_id(update, context)
+    elif data == "deduct_points_by_id":
+        await deduct_points_by_id(update, context)
+    elif data.startswith("approve_request:"):
+        await approve_request_owner(update, context)
+    elif data.startswith("reject_request:") or data.startswith("reject_continue:") or data.startswith("reject_final_now:"):
+        await reject_request_reason(update, context)
+    elif data == "freeze_menu":
+        await freeze_menu(update, context)
+    elif data.startswith("freeze_do:"):
+        await freeze_do(update, context)
+    elif data.startswith("unfreeze_pick:"):
+        await unfreeze_pick(update, context)
+    elif data.startswith("unfreeze_do:"):
+        await unfreeze_do(update, context)
+    elif data == "extraction_remove_start":
+        await extraction_remove_start(update, context)
+    elif data.startswith("reject_reason:"):
+        await execute_reject_reason(update, context)
+    elif data == "videos_section":
+        await videos_section(update, context)
+    elif data.startswith("video_action:"):
+        await video_action(update, context)
+    elif data.startswith("view_video:"):
+        await view_video(update, context)
+    elif data.startswith("delete_video:"):
+        await delete_video(update, context)
+    elif data.startswith("set_video:"):
+        await set_video_callback(update, context)
+    elif data == "store_section":
+        await owner_store_section(update, context)
+    elif data == "store_add_category":
+        await store_add_category(update, context)
+    elif data == "store_delete_category_menu":
+        await store_delete_category_menu(update, context)
+    elif data.startswith("store_delete_category_confirm:"):
+        await store_delete_category_confirm(update, context)
+    elif data.startswith("store_delete_category_execute:"):
+        await store_delete_category_execute(update, context)
+    elif data.startswith("store_category:"):
+        await store_category_menu(update, context)
+    elif data.startswith("store_add_service:"):
+        await store_add_service(update, context)
+    elif data == "service_types_done":
+        await service_types_done(update, context)
+    elif data.startswith("service_toggle_type:"):
+        await service_toggle_type(update, context)
+    elif data.startswith("service_qty_skip_min:"):
+        await service_qty_skip_min(update, context)
+    elif data.startswith("service_qty_skip_max:"):
+        await service_qty_skip_max(update, context)
+    elif data.startswith("service_detail:"):
+        await service_detail(update, context)
+    elif data.startswith("service_edit_types:"):
+        await service_edit_types(update, context)
+    elif data.startswith("service_edit_toggle:"):
+        await service_edit_toggle(update, context)
+    elif data == "service_edit_types_save":
+        await service_edit_types_save(update, context)
+    elif data.startswith("store_delete_service:"):
+        await store_delete_service(update, context)
+    elif data.startswith("store_delete_service_confirm:"):
+        await store_delete_service_confirm(update, context)
+    elif data.startswith("delete_service:"):
+        await delete_service_execute(update, context)
+    elif data.startswith("store_edit_service:"):
+        await store_edit_service(update, context)
+    elif data.startswith("store_edit_field:"):
+        await store_edit_field(update, context)
+    elif data == "forced_channel":
+        await forced_channel(update, context)
+    elif data == "check_forced_channel":
+        await check_forced_channel_callback(update, context)
+    elif data == "remove_channel" or data.startswith("remove_channel:"):
+        await remove_channel(update, context)
+    elif data == "add_forced_channel":
+        await add_forced_channel(update, context)
+    elif data == "purchase_channels":
+        await purchase_channels(update, context)
+    elif data == "set_purchase_channel_1":
+        await set_purchase_channel(update, context, 1)
+    elif data == "set_purchase_channel_2":
+        await set_purchase_channel(update, context, 2)
+    elif data == "withdraw_store":
+        await withdraw_store(update, context)
+    elif data.startswith("smm_buy"):
+        from telegram_bot.smm_order import smm_router
+        await smm_router(update, context)
+    elif data.startswith("tasks_"):
+        from telegram_bot.tasks import tasks_router
+        await tasks_router(update, context)
+    elif data == "smm_all_menu":
+        await smm_all_menu(update, context)
+    elif data.startswith("smm_all_p:"):
+        await smm_all_platform(update, context)
+    elif data.startswith("smm_all_c:"):
+        await smm_all_category(update, context)
+    elif data.startswith("smm_all_s:"):
+        await smm_all_service(update, context)
+    elif data == "tg_lion_catalog":
+        await tg_lion_catalog(update, context)
+    elif data.startswith("tg_lion_page:"):
+        try:
+            page = int(data.split(":", 1)[1])
+        except (ValueError, IndexError):
+            page = 0
+        await tg_lion_catalog(update, context, page)
+    elif data.startswith("tg_lion_search_start:"):
+        try:
+            page = int(data.split(":", 1)[1])
+        except (ValueError, IndexError):
+            page = 0
+        await tg_lion_search_start(update, context, page)
+    elif data.startswith("tg_lion_search_cancel:"):
+        try:
+            page = int(data.split(":", 1)[1])
+        except (ValueError, IndexError):
+            page = 0
+        await tg_lion_search_cancel(update, context, page)
+    elif data.startswith("tg_lion_search_result:"):
+        parts = data.split(":")
+        if len(parts) == 3:
+            try:
+                await tg_lion_country_menu(update, context, parts[1], int(parts[2]))
+            except ValueError:
+                await update.callback_query.answer("تعذر فتح الدولة.", show_alert=True)
+    elif data.startswith("tg_lion_country:"):
+        parts = data.split(":")
+        if len(parts) == 3:
+            try:
+                await tg_lion_country_menu(update, context, parts[1], int(parts[2]))
+            except ValueError:
+                await update.callback_query.answer("تعذر فتح الدولة.", show_alert=True)
+    elif data.startswith("tg_lion_confirm:"):
+        parts = data.split(":")
+        if len(parts) == 3:
+            try:
+                await tg_lion_confirm_order(update, context, parts[1], int(parts[2]))
+            except ValueError:
+                await update.callback_query.answer("تعذر تأكيد الطلب.", show_alert=True)
+    elif data.startswith("tg_lion_cancel:"):
+        try:
+            page = int(data.split(":", 1)[1])
+        except (ValueError, IndexError):
+            page = 0
+        await tg_lion_cancel_order(update, context, page)
+    elif data == "toggle_tg_lion_store":
+        await toggle_tg_lion_store(update, context)
+    elif data.startswith("user_category:"):
+        await user_category_menu(update, context)
+    elif data.startswith("user_buy:"):
+        await user_buy_service(update, context)
+    elif data.startswith("deliver_order:"):
+        await deliver_order(update, context)
+    elif data == "cleanup_recovery_run":
+        await cleanup_recovery_run(update, context)
+    elif data == "cleanup_recovery_cancel":
+        await cleanup_recovery_cancel(update, context)
+    elif data == "all_accounts_section":
+        await all_accounts_section(update, context)
+    elif data == "owner_stats":
+        await owner_stats(update, context)
+    elif data == "all_accounts":
+        await all_accounts(update, context, "all")
+    elif data == "all_old":
+        await all_accounts(update, context, "old")
+    elif data == "all_new":
+        await all_accounts(update, context, "new")
+    elif data == "all_general":
+        await all_accounts(update, context, "all")
+    elif data == "unextracted_old":
+        await unextracted_accounts(update, context, "old")
+    elif data == "unextracted_new":
+        await unextracted_accounts(update, context, "new")
+    elif data.startswith("export_all_"):
+        acc_type = data.replace("export_all_", "")
+        await export_all_accounts(update, context, acc_type)
+    elif data.startswith("export_unextracted_"):
+        acc_type = data.replace("export_unextracted_", "")
+        await export_unextracted(update, context, acc_type)
+    elif data == "hold_accounts":
+        await hold_accounts(update, context)
+    elif data == "mark_extracted_menu":
+        await mark_extracted_menu(update, context)
+    elif data.startswith("mark_extracted:"):
+        await mark_extracted(update, context)
+    elif data == "referral_menu":
+        await referral_menu(update, context)
+    elif data.startswith("copy_referral:") or data.startswith("copy_referral2:"):
+        await copy_referral(update, context)
+    elif data in {"set_ref2_bonus", "set_ref2_link", "set_ref2_api", "set_ref2_referrer", "set_ref2_taskkey"}:
+        await set_ref2_setting(update, context)
+    elif data == "ref2_verify":
+        await ref2_verify(update, context)
+    elif data in ("rc_ban_start", "rc_unban_start"):
+        await rc_ban_start(update, context)
+    elif data == "rc_menu":
+        await rc_menu(update, context)
+    elif data == "rc_create":
+        await rc_create(update, context)
+    elif data == "rc_stop":
+        await rc_stop(update, context)
+    elif data == "rc_reopen":
+        await rc_reopen(update, context)
+    elif data == "rc_toggle_auto":
+        await rc_toggle_auto(update, context)
+    elif data.startswith("rc_edit:"):
+        await rc_edit(update, context)
+    elif data == "rc_board":
+        await rc_board(update, context)
+    elif data.startswith("rc_pay:"):
+        await rc_pay(update, context)
+    elif data == "rc_payall":
+        await rc_payall(update, context)
+    elif data == "rc_assign":
+        await rc_assign(update, context)
+    elif data.startswith("rc_assign_rank:"):
+        await rc_assign_rank(update, context)
+    elif data.startswith("rc_unassign:"):
+        await rc_unassign(update, context)
+    elif data == "rc_view":
+        await rc_view(update, context)
+    elif data == "referral_settings":
+        await referral_settings(update, context)
+    elif data == "referral_stats":
+        await referral_stats(update, context)
+    elif data == "edit_my_accounts":
+        await edit_my_accounts(update, context)
+    elif data.startswith("edit_pending:"):
+        await edit_pending_account(update, context)
+    elif data.startswith("edit_field:"):
+        await edit_field(update, context)
+    elif data.startswith("delete_pending:"):
+        await delete_pending_account(update, context)
+    elif data.startswith("owner_show_code:"):
+        await owner_show_code(update, context)
+    elif data == "apis_menu":
+        await apis_menu(update, context)
+    elif data == "apis_list_details":
+        context.user_data["apis_page"] = 0
+        await show_api_details(update, context)
+    elif data.startswith("apis_details_page:"):
+        try:
+            p = int(data.split(":", 1)[1])
+        except (ValueError, IndexError):
+            p = 0
+        context.user_data["apis_page"] = p
+        await show_api_details(update, context)
+    elif data.startswith("api_view:"):
+        api_id = data.split(":", 1)[1]
+        await show_api_details(update, context, api_id=api_id)
+    elif data == "api_add_start":
+        await api_add_start(update, context)
+    elif data.startswith("api_delete:"):
+        await api_delete_execute(update, context)
+    elif data == "bans_menu":
+        await bans_menu(update, context)
+    elif data.startswith("unban_member:"):
+        await unban_member(update, context)
+    else:
+        await placeholder(update, context)
+
+
+async def placeholder(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    try:
+        await update.callback_query.edit_message_text(
+            "⚠️ خيار غير معروف.",
+            reply_markup=kb_single("🔙 القائمة الرئيسية", "main_menu"))
+    except Exception:
+        pass
+
+
+# ==================== COMMANDS ====================
+async def debug_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await maintenance_access_allowed(update):
+        return
+    if not await check_forced_channel(update, context):
+        return
+    user_id = update.effective_user.id
+    admins = load_admins()
+    apis = get_api_list()
+    active_apis = [a for a in apis if a.get("status") == "active"]
+    gift = get_daily_gift_config()
+    limits = get_withdraw_limits()
+    master_cfg = get_master_balance_config()
+    master_rates_line = " | ".join(f"{k}={int(v['rate'])}" for k, v in master_cfg.items())
+    await update.message.reply_text(
+        f"🔎 *تشخيص*\n\n🆔 رقمك: `{user_id}`\n👑 المالك: `{OWNER_ID}`\n"
+        f"✅ أنت المالك: {'نعم' if user_id == OWNER_ID else 'لا'}\n"
+        f"🛠 أدمن: {'نعم' if user_id in admins else 'لا'}\n"
+        f"👥 عدد الأدمن: `{len(admins)}`\n"
+        f"🔐 التشفير: {'مفعّل ✅' if CRYPTO_AVAILABLE else 'معطّل ❌'}\n"
+        f"🔑 APIs: `{len(apis)}` (نشطة: `{len(active_apis)}`)\n"
+        f"🛒 حدود السحب العامة: min={limits['min']}, max={limits['max']}\n"
+        f"🎁 الهدية: {'مفعلة' if gift['enabled'] else 'معطلة'} ({gift['emails_required']} إيميل → ${gift['reward']:.2f})\n"
+        f"💱 أسعار ماستر: `{master_rates_line}`\n"
+        f"💾 عدد المستخدمين: `{len(load_json(USERS_DB))}`",
+        parse_mode=ParseMode.MARKDOWN)
+
+
+async def owner_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        await update.message.reply_text("🚫 هذا الأمر للمالك فقط.")
+        return
+    buttons = [maintenance_toggle_button(),
+               ("🔗 رابط الدعم", "support_link_settings"),
+               ("👥 الإدارية", "admin_management"),
+               ("🙋 التطوع للأدمن", "volunteer_settings"),
+               ("🔑 إدارة APIs", "apis_menu"),
+               ("🚫 إدارة الحظر", "bans_menu"),
+               ("💰 أسعار المستويات", "set_tier_prices"),
+               ("💱 أسعار ماستر/آسيا/أثير", "master_rate_settings"),
+               ("🛒 حدود السحب", "withdraw_settings"),
+               ("🎁 إعدادات الهدية اليومية", "daily_gift_settings"),
+               ("📋 الطلبات", "approval_requests"),
+               ("🎯 إدارة المسابقة", "contest_menu"),
+               ("🏆 الأكثر بيعاً", "top_sellers_owner"),
+               ("📹 قسم الفيديوهات", "videos_section"),
+               ("🛒 المبيعات", "store_section"),
+               ("📢 القنوات الإجبارية", "forced_channel"),
+               ("📊 جميع الحسابات المقبولة", "all_accounts_section"),
+               ("📈 إحصائيات المستخدمين", "owner_stats"),
+               ("🔎 فحص عضو", "check_member"),
+               ("🧪 فحص آدمية الأعضاء", "member_audit_start"),
+               ("🧾 تتبع رصيد عضو", "balance_trace"),
+               ("🔍 فحص إيميل", "check_email_by_address"),
+               ("🔐 فحص IMAP", "imap_check_menu"),
+               ("🔗 نظام الإحالة", "referral_settings"),
+               ("💰 خصم/منح نقاط", "points_management"),
+               ("🔙 القائمة الرئيسية", "main_menu")]
+    await update.message.reply_text("⚙️ *لوحة تحكم المالك*", parse_mode=ParseMode.MARKDOWN,
+                                    reply_markup=kb_vertical(buttons))
+
+
+async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not await maintenance_access_allowed(update):
+        return
+    if not await check_forced_channel(update, context):
+        return
+    if not is_admin(update.effective_user.id):
+        await update.message.reply_text("🚫 هذا الأمر للأدمن فقط.")
+        return
+    buttons = [("🏅 مستواك الآن", "alvl_my"),
+               ("⚙️ إعدادات الأدمن", "admin_settings"),
+               ("🔑 إدارة APIs", "apis_menu"),
+               ("🔙 القائمة الرئيسية", "main_menu")]
+    await update.message.reply_text("🛠 *الإدارية*", parse_mode=ParseMode.MARKDOWN,
+                                    reply_markup=kb_vertical(buttons))
+
+
+async def backup_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if update.effective_user.id != OWNER_ID:
+        return
+    await daily_backup_job(context)
+    await update.message.reply_text("✅ تم إنشاء نسخة احتياطية.")
+
+
+# ==================== MAIN ====================
+async def initialize_application(application: Application):
+    application.job_queue.run_repeating(_watchdog_job, interval=60, first=60)
+    await restore_leave_checks(application)
+    try:
+        migrated = migrate_second_check_blocks()
+        if migrated:
+            logger.info("Blocked %s emails that previously failed the second check.", migrated)
+    except Exception:
+        logger.exception("migrate_second_check_blocks failed")
+    if application.job_queue:
+        application.job_queue.run_repeating(ref_contest_tick, interval=60, first=30)
+        application.job_queue.run_repeating(invsup_job, interval=60, first=45)
+        application.job_queue.run_repeating(finalize_stale_rejections_job, interval=600, first=60)
+        from telegram_bot.tasks import tasks_channel_health_job
+        application.job_queue.run_repeating(tasks_channel_health_job, interval=1800, first=300)
+        from telegram_bot.tasks import tasks_leave_check_job, topup_refund_job
+        application.job_queue.run_repeating(tasks_leave_check_job, interval=1800, first=600)
+        application.job_queue.run_repeating(topup_refund_job, interval=300, first=120)
+    await application.bot.set_my_commands(
+        [
+            BotCommand("start", "check your account status"),
+            BotCommand("buy", "open the purchase section"),
+        ]
     )
 
 
 def main():
-    # ── إنشاء event loop جديد في كل تشغيل لتفادي RuntimeError: Event loop is closed ──
-    import asyncio as _asyncio
-    _loop = _asyncio.new_event_loop()
-    _asyncio.set_event_loop(_loop)
-
-    # ── التحقق من المتغيرات البيئية الضرورية عند الإطلاق ──────────────────
-    missing = []
     if not BOT_TOKEN:
-        missing.append("BOT_TOKEN")
-    if not DATABASE_URL:
-        missing.append("DATABASE_URL")
+        raise SystemExit("❌ BOT_TOKEN غير مضبوط.")
     if not OWNER_ID:
-        missing.append("OWNER_ID")
-    if missing:
-        logger.critical(f"❌ متغيرات بيئية مفقودة: {', '.join(missing)}")
-        logger.critical("❌ أضفها في إعدادات Railway ثم أعد التشغيل.")
-        raise SystemExit(1)
+        logger.warning("⚠️ OWNER_TELEGRAM_ID = 0")
+    _wait_for_telegram()
+    app = (Application.builder()
+           .token(BOT_TOKEN)
+           .base_url(f"{_TG_API_BASE}/bot" if _TG_API_BASE else "https://api.telegram.org/bot")
+           .base_file_url(f"{_TG_API_BASE}/file/bot" if _TG_API_BASE else "https://api.telegram.org/file/bot")
+           .request(_HTTPXRequest(connection_pool_size=32, connect_timeout=10,
+                                  read_timeout=20, write_timeout=20, pool_timeout=10))
+           .get_updates_request(_HTTPXRequest(connection_pool_size=2, connect_timeout=10,
+                                              read_timeout=30, write_timeout=20, pool_timeout=10))
+           .post_init(initialize_application)
+           .build())
+    app.add_error_handler(_global_error_handler)
+    app.add_handler(CommandHandler("start", start_command))
+    app.add_handler(CommandHandler("buy", buy_command))
+    app.add_handler(CommandHandler("debug", debug_command))
+    app.add_handler(CommandHandler("owner", owner_command))
+    app.add_handler(CommandHandler("admin", admin_command))
+    app.add_handler(CommandHandler("backup", backup_command))
+    app.add_handler(CommandHandler("cleanup_recovery", cleanup_recovery_command))
+    app.add_handler(CommandHandler("recovery_check", recovery_check_command))
+    app.add_handler(CommandHandler("recovery_bonus", recovery_bonus_command))
+    app.add_handler(CommandHandler("restore_lost_emails", restore_lost_emails_command))
+    app.add_handler(CommandHandler("revive_rejected_new", revive_rejected_new_command))
+    from telegram.ext import ChatMemberHandler
+    from telegram_bot.tasks import task_my_chat_member
+    from telegram_bot.tasks import task_chat_member
+    app.add_handler(ChatMemberHandler(task_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
+    app.add_handler(ChatMemberHandler(task_chat_member, ChatMemberHandler.CHAT_MEMBER))
+    app.add_handler(CallbackQueryHandler(router))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_input))
+    app.add_handler(MessageHandler(filters.VIDEO, handle_video_upload))
+    app.add_handler(MessageHandler(filters.Document.ALL, handle_imap_document))
+    logger.info("🤖 Bot started.")
+    app.run_polling(allowed_updates=Update.ALL_TYPES, timeout=20, bootstrap_retries=-1)
 
-    start_health_server()
-    init_db()
-    try:
-        from .users import get_setting
-        _shared.load_button_custom_emoji_ids(get_setting(_shared.BUTTON_CUSTOM_EMOJI_SETTING_KEY))
-    except Exception as exc:
-        logger.warning(f"⚠️ تعذّر تحميل أيقونات الأزرار المميزة: {exc}")
-    recovered_raksh_orders = recover_raksh_orders_on_startup()
-    if recovered_raksh_orders:
-        logger.info(f"🔁 تم تجهيز {recovered_raksh_orders} طلب رشق للاستئناف بعد إعادة النشر")
-
-    from telegram.request import HTTPXRequest
-
-    # Railway can occasionally take longer to establish or return a Telegram
-    # API connection. Configure both request clients: get_me() and normal bot
-    # calls use the default client, while long polling uses the updates client.
-    # Pool exhaustion fix: the previous 32-connection pool with 120s read
-    # timeout was filled by background Raksh/report sends, so /start and other
-    # user replies failed with "Pool timeout" and the bot looked dead.
-    # A much larger pool plus short read timeouts frees stuck connections fast.
-    telegram_request = HTTPXRequest(
-        connection_pool_size=256,
-        read_timeout=30,
-        connect_timeout=20,
-        write_timeout=30,
-        pool_timeout=30,
-    )
-    updates_request = HTTPXRequest(
-        connection_pool_size=4,
-        read_timeout=60,
-        connect_timeout=20,
-        write_timeout=30,
-        pool_timeout=30,
-    )
-
-    telegram_bot = ResilientExtBot(
-        token=BOT_TOKEN,
-        request=telegram_request,
-        get_updates_request=updates_request,
-    )
-    polling_updater = ResilientUpdater(telegram_bot, asyncio.Queue())
-    app = (
-        ApplicationBuilder()
-        .updater(polling_updater)
-        # Bound handler concurrency so Telegram API work cannot grow far
-        # beyond the shared request pool under bursts of updates.
-        .concurrent_updates(64)
-        .build()
-    )
-
-    app.add_handler(CommandHandler("start",     cmd_start))
-    app.add_handler(CommandHandler("setbuttonemoji", cmd_set_button_emoji))
-    app.add_handler(CommandHandler("admin",     cmd_admin))
-    app.add_handler(CommandHandler("addpoints", cmd_addpoints))
-    app.add_handler(CommandHandler("grant_ref", cmd_grant_ref))
-    app.add_handler(CommandHandler("broadcast",           cmd_broadcast))
-    app.add_handler(CommandHandler("status",              cmd_status_order))
-    app.add_handler(CommandHandler("compensate_partial",  cmd_compensate_partial))
-    app.add_handler(CommandHandler("refund_mandatory",    cmd_refund_mandatory))
-    app.add_handler(CommandHandler("cancel",              cmd_cancel))
-    app.add_handler(CommandHandler("import_session",      cmd_import_session))
-    app.add_handler(CommandHandler("import_sessions",     cmd_import_sessions))
-    app.add_handler(CommandHandler("import_hex",          cmd_import_hex))
-    app.add_handler(CommandHandler("mass_reset",          cmd_mass_reset))
-    app.add_handler(CommandHandler("rotate_sessions",     cmd_rotate_sessions))
-    
-    # ════════════════════════════════════════════════════════════
-    # 🔥 أمر اختبار AI (للمالك فقط)
-    # ════════════════════════════════════════════════════════════
-    app.add_handler(CommandHandler("testai", cmd_test_ai))
-    # ════════════════════════════════════════════════════════════
-    
-    # ════════════════════════════════════════════════════════════
-    # 🔥 نظام الرشق الجديد (RAKSH SYSTEM)
-    # ════════════════════════════════════════════════════════════
-    app.add_handler(CommandHandler("raksh", cmd_raksh))
-    # لا تلتقط أزرار البوت العامة؛ هذا المعالج مخصص لـ Raksh فقط.
-    # بدون pattern كان يطابق كل CallbackQuery ويمنع handle_callback من العمل.
-    app.add_handler(
-        CallbackQueryHandler(
-            handle_raksh_callback,
-            # Match the menu callback as well as every Raksh step explicitly.
-            # The old catch-all handler below must never consume these queries.
-            pattern=r"^(?:raksh_menu|raksh_cancel|raksh(?:_|:))",
-        )
-    )
-    app.add_handler(PreCheckoutQueryHandler(pre_checkout_router))
-    app.add_handler(MessageHandler(filters.SUCCESSFUL_PAYMENT, successful_payment_router))
-    # ════════════════════════════════════════════════════════════
-    
-    # ════════════════════════════════════════════════════════════
-    # 🔥 استيراد الخدمات من المواقع
-    # ════════════════════════════════════════════════════════════
-    app.add_handler(CommandHandler("import_services", cmd_import_services))
-    # ════════════════════════════════════════════════════════════
-    
-    app.add_handler(MessageHandler(
-        filters.ChatType.PRIVATE & (
-            filters.PHOTO
-            | filters.Document.MimeType("image/png")
-            | filters.Document.MimeType("image/jpeg")
-            | filters.Document.MimeType("image/webp")
-            | filters.VIDEO
-            | filters.Document.MimeType("video/mp4")
-            | filters.Document.MimeType("video/quicktime")
-            | filters.Document.MimeType("video/x-m4v")
-            | filters.Document.FileExtension("mp4")
-            | filters.Document.FileExtension("mov")
-            | filters.Document.FileExtension("m4v")
-        ),
-        handle_avatar_photo
-    ))
-    # ════════════════════════════════════════════════════════════
-    # 🔐 كشف تلقائي لأي جلسة تُرسَل (نص، كابشن، أو ملف بأي امتداد) من
-    # المالك فقط — ينشئ جلسة جديدة بدون 2FA ويسجّلها في المخزون فوراً،
-    # قبل أي معالج آخر وبدون أي زر أو قائمة. group=-5 يضمن أولويته.
-    # ════════════════════════════════════════════════════════════
-    app.add_handler(
-        MessageHandler(
-            filters.ChatType.PRIVATE & filters.User(OWNER_ID) & ~filters.COMMAND & (
-                filters.TEXT | filters.CAPTION | filters.Document.ALL
-            ),
-            auto_clone_session_entry,
-        ),
-        group=-5,
-    )
-
-    app.add_handler(MessageHandler(
-        filters.ChatType.PRIVATE & filters.StatusUpdate.WEB_APP_DATA,
-        handle_owner_webapp_data,
-    ))
-    app.add_handler(MessageHandler(
-        (filters.TEXT | filters.CAPTION) & ~filters.COMMAND & filters.ChatType.PRIVATE,
-        handle_text
-    ))
-    app.add_handler(CallbackQueryHandler(handle_callback))
-
-    app.add_handler(MessageHandler(
-        filters.ChatType.PRIVATE & ~filters.User(OWNER_ID) & (
-            filters.Document.FileExtension("session")
-            | filters.Document.FileExtension("json")
-            | filters.Document.FileExtension("zip")
-            | filters.Document.MimeType("application/json")
-            | filters.Document.MimeType("application/zip")
-            | filters.Document.MimeType("application/x-zip-compressed")
-        ),
-        handle_buyback_document,
-    ))
-
-    app.add_handler(MessageHandler(
-        filters.ChatType.PRIVATE & filters.Document.MimeType("application/json"),
-        handle_json_file
-    ))
-    app.add_handler(MessageHandler(
-        filters.ChatType.PRIVATE & filters.Document.FileExtension("session"),
-        handle_session_file
-    ))
-    app.add_handler(MessageHandler(
-        filters.ChatType.PRIVATE & (
-            filters.Document.FileExtension("zip")
-            | filters.Document.MimeType("application/zip")
-            | filters.Document.MimeType("application/x-zip-compressed")
-        ),
-        handle_zip_file
-    ))
-    app.add_handler(MessageHandler(
-        filters.ChatType.PRIVATE & filters.CONTACT,
-        handle_contact_share
-    ))
-    app.add_handler(MessageHandler(
-        filters.ChatType.PRIVATE & ~filters.COMMAND & ~filters.SUCCESSFUL_PAYMENT,
-        handle_unsupported_message
-    ))
-    app.add_handler(ChatMemberHandler(handle_member_leave, ChatMemberHandler.CHAT_MEMBER))
-    app.add_handler(ChatJoinRequestHandler(handle_channel_join_request))
-    app.add_handler(ChatMemberHandler(handle_bot_removed_from_channel, ChatMemberHandler.MY_CHAT_MEMBER))
-    if ADMIN_GROUP_ID:
-        app.add_handler(MessageHandler(
-            filters.Chat(ADMIN_GROUP_ID) &
-            (filters.StatusUpdate.NEW_CHAT_MEMBERS | filters.StatusUpdate.LEFT_CHAT_MEMBER),
-            delete_group_service_messages
-        ))
-
-    # ════════════════════════════════════════════════════════════
-    # 🔥 أمر الطلبات المتأخرة (للمالك فقط) - مدمج هنا لضمان العمل
-    # ════════════════════════════════════════════════════════════
-    async def cmd_delayed_orders(update: Update, context: ContextTypes.DEFAULT_TYPE):
-        user = update.effective_user
-        if user.id != OWNER_ID:
-            await update.message.reply_text("⛔ هذا الأمر للمالك فقط.")
-            return
-        
-        await update.message.reply_text("⏳ *جاري فحص الطلبات المتأخرة...*", parse_mode=ParseMode.MARKDOWN)
-        
-        threshold = datetime.datetime.now(timezone.utc) - datetime.timedelta(hours=6)
-        
-        with db_conn() as c:
-            rows = c.execute("""
-                SELECT o.order_code, o.user_id, o.created_at, 
-                       s.name_ar AS service_name, s.panel AS panel
-                FROM orders o
-                LEFT JOIN services s ON s.id = o.service_id
-                WHERE o.status = 'pending'
-                  AND o.created_at::timestamptz < %s
-                  AND o.api_order_id IS NOT NULL
-                  AND o.api_order_id != ''
-                ORDER BY o.created_at ASC
-            """, (threshold,)).fetchall()
-        
-        orders = [dict(row) for row in rows]
-        
-        if not orders:
-            await update.message.reply_text("📊 *الطلبات المتأخرة*\n\n✅ لا توجد طلبات مضى عليها أكثر من 6 ساعات.")
-            return
-        
-        from collections import defaultdict
-        orders_by_panel = defaultdict(list)
-        for order in orders:
-            orders_by_panel[order['panel'] or 1].append(order)
-        
-        for panel, order_list in orders_by_panel.items():
-            panel_names = {1: "SMMMAIN", 2: "JustAnotherPanel", 3: "SmmFollows"}
-            panel_name = panel_names.get(panel, "موقع غير معروف")
-            
-            lines = [f"📊 *الطلبات المتأخرة - {panel_name}*", f"📦 عدد الطلبات: {len(order_list)}", ""]
-            for o in order_list:
-                created = o['created_at']
-                date_str = created.strftime("%Y-%m-%d %H:%M") if hasattr(created, 'strftime') else str(created)[:16]
-                delay = round((datetime.datetime.now(timezone.utc) - created).total_seconds() / 3600, 1)
-                lines.append(f"  └ 📌 `{o['order_code']}` — {date_str} (تأخير {delay} ساعة)")
-            
-            await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.MARKDOWN)
-    
-    app.add_handler(CommandHandler("delayed_orders", cmd_delayed_orders))
-    # ════════════════════════════════════════════════════════════
-
-    async def post_init(application):
-        # ─── معالج عالمي للاستثناءات غير المعالجة في asyncio tasks ────────
-        def _handle_asyncio_exception(loop, context):
-            exc = context.get("exception")
-            msg = context.get("message", "")
-            if exc is None:
-                logger.warning(f"⚠️ asyncio unhandled: {msg}")
-            elif isinstance(exc, asyncio.CancelledError):
-                pass  # طبيعي عند إغلاق البوت
-            else:
-                logger.error(f"❌ asyncio task exception: {exc!r} | {msg}")
-        try:
-            asyncio.get_event_loop().set_exception_handler(_handle_asyncio_exception)
-        except Exception:
-            pass
-
-        async def _configure_telegram():
-            """Configure optional Telegram metadata without blocking polling startup."""
-            try:
-                await application.bot.set_my_commands([
-                    BotCommand("start", "🏠 القائمة الرئيسية"),
-                    BotCommand("raksh", f"🔥 {get_raksh_accounts_label()}"),
-                ])
-                if OWNER_ID:
-                    try:
-                        await application.bot.set_my_commands(
-                            [
-                                BotCommand("start",     "🏠 القائمة الرئيسية"),
-                                BotCommand("admin",     "⚙️ لوحة المالك"),
-                                BotCommand("addpoints", "💰 إضافة/خصم نقاط لمستخدم"),
-                                BotCommand("broadcast",          "📢 إرسال رسالة جماعية"),
-                                BotCommand("status",             "🔍 فحص حالة طلب"),
-                                BotCommand("compensate_partial", "💰 تعويض أصحاب الطلبات الجزئية"),
-                                BotCommand("refund_mandatory", "🔁 استرجاع تمويلات الاشتراك الإجباري"),
-                                BotCommand("testai",             "🧪 اختبار مفاتيح AI"),
-                                BotCommand("raksh",              f"🔥 {get_raksh_accounts_label()}"),
-                            ],
-                            scope=BotCommandScopeChat(chat_id=OWNER_ID)
-                        )
-                    except Exception as e:
-                        logger.warning(f"⚠️ تعذّر تعيين أوامر المالك الخاصة (ربما لم يبدأ المالك محادثة مع البوت بعد): {e}")
-
-                global _OWN_BOT_USERNAME
-                _me = await application.bot.get_me()
-                _OWN_BOT_USERNAME = (_me.username or "").lower().strip()
-                logger.info(f"✅ Telegram API connected — bot username: @{_OWN_BOT_USERNAME}")
-            except (TimedOut, NetworkError) as e:
-                logger.warning(f"⚠️ تعذّر مزامنة إعدادات Telegram مؤقتاً؛ polling مستمر: {e}")
-            except Exception as e:
-                logger.warning(f"⚠️ تعذّر مزامنة إعدادات Telegram: {e}")
-
-        async def _clear_webhook():
-            retry_delay = 5
-            for attempt in range(1, 7):
-                try:
-                    await application.bot.delete_webhook(
-                        drop_pending_updates=True,
-                        read_timeout=10,
-                        write_timeout=10,
-                        connect_timeout=10,
-                        pool_timeout=10,
-                    )
-                    logger.info("✅ Webhook cleanup completed")
-                    return
-                except (TimedOut, NetworkError) as e:
-                    logger.warning(
-                        f"⚠️ Webhook cleanup attempt {attempt}/6 مؤجل بسبب Telegram: {e}"
-                    )
-                except Exception as e:
-                    logger.warning(f"⚠️ Webhook cleanup attempt {attempt}/6 failed: {e}")
-                if attempt < 6:
-                    await asyncio.sleep(retry_delay)
-                    retry_delay = min(retry_delay * 2, 60)
-            logger.error(
-                "❌ Webhook cleanup لم يكتمل بعد 6 محاولات؛ polling مستمر وسيُعاد تنظيفه عند إعادة التشغيل."
-            )
-
-        asyncio.create_task(_configure_telegram(), name="telegram-metadata-sync")
-        asyncio.create_task(_clear_webhook(), name="telegram-webhook-cleanup")
-        logger.info("✅ Telegram metadata synchronization scheduled in background")
-        
-        # ════════════════════════════════════════════════════════════
-        # 🔥 سجل حالة مفاتيح AI عند بدء التشغيل
-        # ════════════════════════════════════════════════════════════
-        groq_key = os.environ.get("GROQ_API_KEY", "")
-        deepseek_key = os.environ.get("DEEPSEEK_API_KEY", "")
-        openai_key = get_openai_api_key()
-        logger.info(f"🔑 GROQ_API_KEY موجود: {bool(groq_key)} | طوله: {len(groq_key)}")
-        logger.info(f"🔑 DEEPSEEK_API_KEY موجود: {bool(deepseek_key)} | طوله: {len(deepseek_key)}")
-        logger.info(f"🔑 OPENAI_API_KEY موجود: {bool(openai_key)} | طوله: {len(openai_key)}")
-        if not groq_key and not deepseek_key and not openai_key:
-            logger.warning("⚠️ لا يوجد مفتاح Groq أو DeepSeek أو OpenAI — خدمات التحقق التلقائي لن تعمل.")
-        # ════════════════════════════════════════════════════════════
-        
-        logger.info("ℹ️ Telegram command synchronization scheduled in background")
-        # ─── تعويض المبيعات المكررة عند الإقلاع ────
-        async def _bg_startup():
-            try:
-                await compensate_duplicate_sales_job(
-                    type("_ctx", (), {"bot": application.bot})()
-                )
-            except Exception as e:
-                logger.warning(f"⚠️ compensate_duplicate_sales (startup): {e}")
-        asyncio.create_task(_bg_startup())
-        # لا نحذف الأرقام بلا جلسة عند الإقلاع. فقدان الجلسة لا يثبت أن
-        # الرقم محظور من Telegram، والمالك وحده يقرر حذف الرقم يدوياً.
-        # ─── حذف الأرقام المجمّدة المكتشفة مسبقاً (frozen_at IS NOT NULL) ────
-        try:
-            with db_conn() as _fzc:
-                _fzc.execute(
-                    "DELETE FROM number_stock "
-                    "WHERE frozen_at IS NOT NULL AND ever_sold IS NOT TRUE AND assigned_to IS NULL"
-                )
-                _frz_deleted = _fzc.rowcount
-            if _frz_deleted:
-                logger.warning(f"🧊 حُذفت {_frz_deleted} أرقام مجمّدة تلقائياً عند الإقلاع.")
-        except Exception as e:
-            logger.warning(f"⚠️ تنظيف الأرقام المجمّدة (startup): {e}")
-
-        # ─── التحقق من وجود GROQ_API_KEY و DEEPSEEK_API_KEY ───
-        groq_key = os.environ.get("GROQ_API_KEY", "")
-        deepseek_key = os.environ.get("DEEPSEEK_API_KEY", "")
-        if not groq_key and not deepseek_key:
-            logger.warning("⚠️ لا يوجد مفتاح Groq أو DeepSeek — خدمات التحقق التلقائي لن تعمل.")
-        elif groq_key:
-            logger.info("✅ GROQ_API_KEY موجودة")
-        elif deepseek_key:
-            logger.info("✅ DEEPSEEK_API_KEY موجودة (بدون Groq)")
-
-    async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
-        err = context.error
-        if isinstance(err, RetryAfter):
-            logger.warning(f"⚠️ RetryAfter: {err.retry_after}s")
-            return
-        if isinstance(err, (NetworkError, TimedOut)):
-            logger.warning(f"⚠️ خطأ شبكي مؤقت: {err}")
-            return
-        if isinstance(err, Conflict):
-            # نسختان تعملان في نفس الوقت — طبيعي عند redeploy، سيختفي خلال ثوانٍ
-            logger.warning("⚠️ Conflict: نسخة أخرى من البوت تعمل — جاري الانتظار حتى تنتهي...")
-            return
-        # أخطاء Forbidden/BadRequest من handlers — لا تُوقف البوت
-        from telegram.error import Forbidden, BadRequest
-        if isinstance(err, (Forbidden, BadRequest)):
-            logger.warning(f"⚠️ Telegram API error (ignored): {err}")
-            return
-        logger.error("❌ خطأ غير متوقع", exc_info=(type(err), err, err.__traceback__))
-
-        # ── إرسال ملف تشخيصي كامل للمالك عند أي خطأ غير متوقع ──────────
-        # الهدف: أي عطل لم تتوقعه الأقسام الأخرى (التي تُرجع رسالة فشل
-        # واضحة بنفسها) يصل كملف نصي فيه كل تفاصيل الخطأ (الوقت، التحديث
-        # الذي سبّبه، نوع الاستثناء، والـ traceback الكامل) — بدل أن يضيع
-        # في سجلات الخادم فقط. المالك يُعيد توجيه هذا الملف عند أي عطل.
-        if OWNER_ID:
-            try:
-                import io as _io_err
-                import datetime as _dt_err
-                tb_text = traceback.format_exc()
-                try:
-                    update_repr = str(update)[:3000]
-                except Exception:
-                    update_repr = "تعذّر عرض تفاصيل التحديث"
-                report = (
-                    f"تقرير خطأ تلقائي\n"
-                    f"الوقت: {_dt_err.datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
-                    f"نوع الخطأ: {type(err).__name__}\n"
-                    f"نص الخطأ: {err}\n"
-                    f"{'=' * 60}\n"
-                    f"التحديث المرتبط:\n{update_repr}\n"
-                    f"{'=' * 60}\n"
-                    f"Traceback الكامل:\n{tb_text}"
-                )
-                buf = _io_err.BytesIO(report.encode("utf-8"))
-                buf.name = f"error_{_dt_err.datetime.now().strftime('%Y%m%d_%H%M%S')}.txt"
-                await context.bot.send_document(
-                    chat_id=OWNER_ID,
-                    document=buf,
-                    filename=buf.name,
-                    caption=f"❌ خطأ غير متوقع: {type(err).__name__}: {str(err)[:200]}",
-                )
-            except Exception as _notify_e:
-                logger.warning(f"⚠️ تعذّر إرسال ملف تشخيص الخطأ للمالك: {_notify_e}")
-
-    app.add_error_handler(error_handler)
-    app.post_init = post_init
-
-    if app.job_queue:
-        app.job_queue.run_repeating(check_pending_orders_job, interval=300, first=30)
-        app.job_queue.run_repeating(cleanup_transient_storage_job, interval=21600, first=60)
-        logger.info("🧹 تم تفعيل تنظيف البيانات المؤقتة بدفعات كل 6 ساعات")
-        logger.info("⏱️ تم تفعيل الفحص الدوري لحالة الطلبات (كل 5 دقائق)")
-        app.job_queue.run_repeating(
-            starmkt_refresh_ton_price_job, interval=STARMKT_TON_REFRESH_SECONDS, first=10
-        )
-        logger.info("💎 تم تفعيل تحديث سعر TON تلقائياً (كل دقيقة)")
-        app.job_queue.run_repeating(retry_pending_session_resets, interval=600, first=90)
-        logger.info("🔒 تم تفعيل إعادة المحاولة الدورية لطرد جلسات الأرقام (كل 10 دقائق)")
-        app.job_queue.run_repeating(run_referral_tasks_job, interval=3600, first=120)
-        app.job_queue.run_repeating(award_weekly_top_referrers_job, interval=3600, first=180)
-        logger.info("🏅 تم تفعيل صرف جوائز الأكثر دعوة الأسبوعي")
-        app.job_queue.run_repeating(run_reaction_ops_job, interval=30, first=45)
-        # دعم القنوات الممولة: حساب واحد ينضم لكل قناة كل 15 ثانية، وكل 10 يتفاعلون.
-        app.job_queue.run_repeating(run_funding_boost_job, interval=15, first=30)
-        logger.info("⚡ تم تفعيل تنفيذ حملات تفاعلات Telegram كل 30 ثانية")
-        # طلبات التفاعل المستمر تحتاج استئنافاً دورياً بعد إعادة نشر Railway.
-        # قد يتزامن الإقلاع مع تأخر قاعدة البيانات أو Telegram؛ المحاولة
-        # الدورية تضمن إعادة تشغيل الطلب إذا فشلت محاولة الإقلاع الأولى.
-        app.job_queue.run_repeating(
-            resume_raksh_orders_job,
-            interval=60,
-            first=20,
-            data={"all_posts_only": True},
-        )
-        # نفّذ محاولة استئناف قصيرة بعد بدء JobQueue مباشرة، ثم اترك
-        # الفحص الدوري كشبكة أمان إذا تأخرت قاعدة البيانات أو Telegram.
-        app.job_queue.run_once(
-            resume_raksh_orders_job,
-            when=5,
-            data={"all_posts_only": True},
-            name="resume-all-posts-after-startup",
-        )
-        logger.info("🔔 تم تفعيل استئناف التفاعل المستمر فور الإقلاع وكل دقيقة")
-        app.job_queue.run_repeating(
-            resume_raksh_orders_job,
-            interval=60,
-            first=20,
-            data={"exclude_all_posts": True},
-        )
-        logger.info("🔁 تم تفعيل استئناف خدمات الرشق غير المستمرة كل دقيقة")
-        app.job_queue.run_repeating(cleanup_expired_raksh_channel_memberships, interval=300, first=60)
-        logger.info("👋 تم تفعيل إخراج حسابات الرشق بعد انتهاء مهلة القنوات (كل 5 دقائق)")
-        logger.info("🤝 تم تفعيل مهام الإحالة التلقائية (كل ساعة)")
-        app.job_queue.run_repeating(compensate_duplicate_sales_job, interval=21600, first=300)
-        logger.info("🔁 تم تفعيل فحص البيع المكرر وتعويض المتضررين (كل 6 ساعات)")
-        app.job_queue.run_repeating(check_twofa_reset_job, interval=3600, first=60)
-        logger.info("🔐 تم تفعيل فحص إكمال إعادة تعيين 2FA (كل ساعة)")
-        app.job_queue.run_repeating(enable_pending_2fa_job, interval=3600, first=120)
-        logger.info("🔐 تم تفعيل فحص الحسابات التي تحتاج قراءة/تفعيل 2FA (كل ساعة)")
-        app.job_queue.run_repeating(process_buyback_quarantine_job, interval=300, first=60)
-        logger.info("💰 تم تفعيل فحوص حجر بيع الحسابات (كل 5 دقائق)")
-        app.job_queue.run_repeating(_account_fixup_job, interval=30, first=15)
-        logger.info("🔧 تم تفعيل حلقة الإصلاح التلقائي للحسابات (كل 30 ثانية)")
-        app.job_queue.run_repeating(session_health_daily_job, interval=3600, first=150)
-        app.job_queue.run_repeating(run_external_bot_link_job, interval=EXTERNAL_LINK_INTERVAL_SECONDS, first=40)
-        logger.info("🔎 تم تفعيل إعادة محاولة الجلسات المنتهية كل 24 ساعة (تُحذف بعد 7 محاولات)")
-
-    logger.info("🤖 Bot started!")
-    app.run_polling(
-        drop_pending_updates=True,
-        # Keep Telegram bootstrap failures recoverable. The outer runner also
-        # retries failures from getMe(), which happens before polling starts.
-        timeout=45,
-        bootstrap_retries=-1,
-        allowed_updates=["message", "callback_query", "pre_checkout_query", "successful_payment", "chat_member", "my_chat_member", "chat_join_request"],
-    )
-
-# ════════════════════════════════════════════════════════════
-# 🔥 أمر اختبار AI (للمالك فقط)
-# ════════════════════════════════════════════════════════════
-async def cmd_test_ai(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user = update.effective_user
-    if user.id != OWNER_ID:
-        await update.message.reply_text("⛔ هذا الأمر للمالك فقط.")
-        return
-    
-    GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-    DEEPSEEK_API_KEY = os.environ.get("DEEPSEEK_API_KEY", "")
-    OPENAI_API_KEY = get_openai_api_key()
-
-    msg = "🧪 فحص مفاتيح الذكاء الاصطناعي\n\n"
-    msg += f"🔑 GROQ_API_KEY: {'✅ موجود' if GROQ_API_KEY else '❌ مفقود'}\n"
-    msg += f"🔑 DEEPSEEK_API_KEY: {'✅ موجود' if DEEPSEEK_API_KEY else '❌ مفقود'}\n\n"
-    msg += f"🔑 OPENAI_API_KEY: {'✅ موجود' if OPENAI_API_KEY else '❌ مفقود'}\n\n"
-
-    def _http_status_message(name: str, status_code: int) -> str:
-        if status_code == 200:
-            return f"✅ {name}: يعمل بشكل صحيح | HTTP {status_code}"
-        if status_code in (401, 403):
-            return f"❌ {name}: المفتاح غير صالح أو منتهي الصلاحية | HTTP {status_code}"
-        if status_code == 429:
-            return f"⚠️ {name}: تم تجاوز حد الطلبات | HTTP {status_code}"
-        if 400 <= status_code < 500:
-            return f"❌ {name}: طلب مرفوض من الخدمة | HTTP {status_code}"
-        if status_code >= 500:
-            return f"❌ {name}: عطل مؤقت في خادم الخدمة | HTTP {status_code}"
-        return f"⚠️ {name}: استجابة غير متوقعة | HTTP {status_code}"
-
-    providers = [
-        ("Groq", GROQ_API_KEY, "https://api.groq.com/openai/v1/chat/completions",
-         os.environ.get("GROQ_TEXT_MODEL", "llama-3.1-8b-instant")),
-        ("DeepSeek", DEEPSEEK_API_KEY, "https://api.deepseek.com/chat/completions", "deepseek-chat"),
-        ("OpenAI", OPENAI_API_KEY, "https://api.openai.com/v1/chat/completions", "gpt-4o-mini"),
-    ]
-    for name, key, url, model in providers:
-        if not key:
-            msg += f"❌ {name}: المفتاح مفقود | HTTP —\n"
-            continue
-        try:
-            # لا نعتمد على اسم نموذج قديم في GROQ_TEXT_MODEL؛ Groq قد
-            # يزيل نموذجاً أو لا يتيحه لهذا المفتاح، وعندها يظهر 404 رغم
-            # أن المفتاح نفسه صحيح. نختار نموذجاً نصياً متاحاً فعلياً.
-            if name == "Groq":
-                models_response = requests.get(
-                    "https://api.groq.com/openai/v1/models",
-                    headers={"Authorization": f"Bearer {key}"},
-                    timeout=10,
-                )
-                if models_response.status_code != 200:
-                    msg += (
-                        _http_status_message("Groq", models_response.status_code)
-                        + "\n"
-                    )
-                    continue
-                available_models = [
-                    item.get("id", "")
-                    for item in models_response.json().get("data", [])
-                ]
-                text_models = [
-                    item for item in available_models
-                    if item and not any(
-                        part in item.lower()
-                        for part in ("whisper", "embedding", "guard")
-                    )
-                ]
-                if model not in text_models:
-                    preferred = [
-                        "llama-3.1-8b-instant",
-                        "openai/gpt-oss-20b",
-                        "qwen/qwen3-32b",
-                        "llama-3.3-70b-versatile",
-                    ]
-                    model = next(
-                        (candidate for candidate in preferred if candidate in text_models),
-                        text_models[0] if text_models else "",
-                    )
-                if not model:
-                    msg += "❌ Groq: لا يوجد نموذج نصي متاح | HTTP 200\n"
-                    continue
-            r = requests.post(
-                url,
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                json={"model": model, "messages": [{"role": "user", "content": "قل مرحباً"}], "max_tokens": 5},
-                timeout=10,
-            )
-            status = _http_status_message(name, r.status_code)
-            if name == "Groq" and r.status_code == 200:
-                status += f" | model={model}"
-            msg += status + "\n"
-        except Exception as e:
-            msg += f"❌ {name}: لم يصل رد من الخدمة | HTTP — | {type(e).__name__}: {e}\n"
-    
-    msg += "\n📌 جرّب الآن طلب إحالة بتحقق للتأكد من عمل مسار الكابتشا."
-    
-    await update.message.reply_text(msg)
-
-# ════════════════════════════════════════════════════════════
-# ═══ استيراد الخدمات من المواقع ═══
-# ════════════════════════════════════════════════════════════
-
-_IMPORT_PLATFORM_KEYWORDS = {
-    "tg": ("telegram", "t.me", "tg", "تيليجرام", "تلغرام"),
-    "ig": ("instagram", "insta", "انستغرام", "انستجرام"),
-    "tt": ("tiktok", "tik tok", "تيك توك"),
-    "wa": ("whatsapp", "whats app", "واتساب"),
-    "fb": ("facebook", "face book", "فيس بوك", "فيسبوك"),
-    "yt": ("youtube", "you tube", "يوتيوب"),
-    "sc": ("snapchat", "snap", "سناب"),
-    "tw": ("twitter", "x.com", "تويتر"),
-}
-
-_IMPORT_CATEGORY_KEYWORDS = {
-    "followers": ("followers", "follower", "subscribers", "subscriber", "members", "member", "متابع", "مشترك", "عضو"),
-    "views": ("views", "view", "visits", "visit", "impressions", "مشاهد", "زيار"),
-    "interactions": ("comments", "comment", "likes", "like", "reactions", "reaction", "engagement", "تعليق", "إعجاب", "تفاعل"),
-    "story_views": ("story", "stories", "ستوري", "قصة"),
-    "start_bot": ("start", "bot", "بدء", "بوت"),
-    "boost": ("boost", "تعزيز"),
-    "post_stars": ("stars", "star", "نجوم", "نجمة"),
-}
-
-_IMPORT_TRANSLATIONS = {
-    "followers": "متابعون",
-    "follower": "متابع",
-    "subscribers": "مشتركون",
-    "subscriber": "مشترك",
-    "members": "أعضاء",
-    "member": "عضو",
-    "premium": "مميزون",
-    "views": "مشاهدات",
-    "view": "مشاهدة",
-    "visits": "زيارات",
-    "visit": "زيارة",
-    "impressions": "ظهور",
-    "likes": "إعجابات",
-    "like": "إعجاب",
-    "comments": "تعليقات",
-    "comment": "تعليق",
-    "reactions": "تفاعلات",
-    "reaction": "تفاعل",
-    "engagement": "تفاعل",
-    "telegram": "تيليجرام",
-    "instagram": "انستغرام",
-    "tiktok": "تيك توك",
-    "whatsapp": "واتساب",
-    "facebook": "فيس بوك",
-    "youtube": "يوتيوب",
-    "snapchat": "سناب شات",
-    "twitter": "تويتر",
-    "automatic": "تلقائي",
-    "instant": "فوري",
-    "fast": "سريع",
-    "quality": "الجودة",
-    "speed": "السرعة",
-    "refill": "إعادة التعبئة",
-    "drop": "السقوط",
-    "low": "منخفض",
-    "high": "مرتفع",
-    "future posts": "المنشورات المستقبلية",
-    "posts": "المنشورات",
-    "post": "منشور",
-    "story": "ستوري",
-    "stories": "ستوريات",
-    "stars": "نجوم",
-    "star": "نجمة",
-    "bot": "بوت",
-    "start": "بدء",
-    "boost": "تعزيز",
-    "smm": "اس ام ام",
-    "api": "واجهة برمجية",
-    "seo": "تحسين محركات البحث",
-    "real": "حقيقي",
-    "accounts": "حسابات",
-    "account": "حساب",
-    "full": "كامل",
-    "profile": "ملف شخصي",
-    "profiles": "ملفات شخصية",
-    "active": "نشط",
-    "refillable": "قابل لإعادة التعبئة",
-    "guaranteed": "مضمون",
-    "targeted": "مستهدف",
-    "country": "دولة",
-    "worldwide": "عالمي",
-}
-
-_LATIN_LETTER_NAMES = {
-    "a": "اي", "b": "بي", "c": "سي", "d": "دي", "e": "اي",
-    "f": "اف", "g": "جي", "h": "اتش", "i": "اي", "j": "جاي",
-    "k": "كي", "l": "ال", "m": "ام", "n": "ان", "o": "او",
-    "p": "بي", "q": "كيو", "r": "ار", "s": "اس", "t": "تي",
-    "u": "يو", "v": "في", "w": "دبليو", "x": "اكس", "y": "واي",
-    "z": "زي",
-}
-
-def _import_service_text(service: dict) -> str:
-    raw_name = str(service.get("name", "") or service.get("type", "")).strip()
-    try:
-        rate = float(service.get("rate", 0) or 0)
-    except (TypeError, ValueError):
-        rate = 0.0
-    cleaned = _strip_price_from_desc(raw_name, rate * 100000) or raw_name
-
-    # رقم الخدمة في بداية الاسم ليس جزءاً من الاسم العربي.
-    cleaned = re.sub(r"^\s*(?:service\s*)?(?:id\s*[:#-]?\s*)?\d{1,8}\s*[-:.)]\s*", "", cleaned, flags=re.IGNORECASE)
-
-    # احتفظ بعبارات الجودة ونوع الحساب، واحذف مواصفات التشغيل التي تُحفظ
-    # أصلاً في الحقول المنفصلة (السرعة، السقوط، إعادة التعبئة، والحدود).
-    noise_pattern = re.compile(
-        r"(?:speed|start\s*time|drop(?:\s*rate)?|refill|"
-        r"السرعة|وقت\s*البدء|السقوط|معدل\s*السقوط|إعادة\s*التعبئة|"
-        r"max(?:imum)?|minimum|min|الحد\s*الأعلى|الحد\s*الأدنى|أقصى|أدنى)",
-        flags=re.IGNORECASE,
-    )
-    parts = re.split(r"\s*(?:\||•|\s+-\s+)\s*", cleaned)
-    useful_parts = [part.strip() for part in parts if part.strip() and not noise_pattern.search(part)]
-    cleaned = " | ".join(useful_parts)
-    return cleaned.strip(" -|/،,;:") or "خدمة جديدة"
-
-def _fallback_service_name_arabic(text: str) -> str:
-    result = str(text or "").strip()
-    for source, target in sorted(_IMPORT_TRANSLATIONS.items(), key=lambda item: -len(item[0])):
-        result = re.sub(rf"(?<![A-Za-z]){re.escape(source)}(?![A-Za-z])", target, result, flags=re.IGNORECASE)
-    result = re.sub(r"\s{2,}", " ", result).strip(" -|/،,;:")
-    return result or "خدمة جديدة"
-
-def _arabic_only_service_name(text: str) -> str:
-    """يضمن أن الاسم المعروض لا يحتوي أي حرف لاتيني حتى مع فشل الترجمة."""
-    result = _fallback_service_name_arabic(text)
-
-    def replace_latin(match):
-        token = match.group(0).casefold()
-        known = _IMPORT_TRANSLATIONS.get(token)
-        if known:
-            return known
-        return " ".join(_LATIN_LETTER_NAMES.get(letter, "") for letter in token).strip()
-
-    result = re.sub(r"[A-Za-z]+", replace_latin, result)
-    result = re.sub(r"\s{2,}", " ", result).strip(" -|/،,;:")
-    return result or "خدمة جديدة"
-
-def _translate_service_names_with_ai(names: list[str]) -> dict[str, str]:
-    """يترجم أسماء الخدمات دفعة واحدة، مع بديل محلي عند غياب الذكاء الاصطناعي."""
-    unique_names = list(dict.fromkeys(name for name in names if name))
-    translated = {name: _arabic_only_service_name(name) for name in unique_names}
-    if not unique_names:
-        return translated
-
-    providers = [
-        (
-            "gemini",
-            os.environ.get("GEMINI_API_KEY", ""),
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent",
-            "gemini-2.0-flash",
-        ),
-        (
-            "openai",
-            os.environ.get("GROQ_API_KEY", ""),
-            "https://api.groq.com/openai/v1/chat/completions",
-            os.environ.get("GROQ_TEXT_MODEL", "llama-3.1-8b-instant"),
-        ),
-        (
-            "openai",
-            os.environ.get("DEEPSEEK_API_KEY", ""),
-            "https://api.deepseek.com/chat/completions",
-            "deepseek-chat",
-        ),
-        (
-            "openai",
-            get_openai_api_key(),
-            "https://api.openai.com/v1/chat/completions",
-            "gpt-4o-mini",
-        ),
-    ]
-    for start in range(0, len(unique_names), 25):
-        batch = unique_names[start:start + 25]
-        payload_names = [{"id": index, "name": name} for index, name in enumerate(batch)]
-        prompt = (
-            "ترجم أسماء خدمات التسويق التالية إلى العربية ترجمة قصيرة وواضحة. "
-            "أعد JSON فقط على شكل مصفوفة فيها id وname_ar، وحافظ على الأرقام "
-            "والرموز بين الأقواس ولا تضف أسعاراً أو شرحاً جديداً.\n"
-            + json.dumps(payload_names, ensure_ascii=False)
-        )
-        for provider_type, key, url, model in providers:
-            if not key:
-                continue
-            try:
-                if provider_type == "gemini":
-                    response = requests.post(
-                        url,
-                        params={"key": key},
-                        headers={"Content-Type": "application/json"},
-                        json={
-                            "contents": [{"parts": [{"text": (
-                                "أنت مترجم خدمات SMM إلى العربية. أعد JSON فقط.\n" + prompt
-                            )}]}],
-                            "generationConfig": {"temperature": 0.1},
-                        },
-                        timeout=30,
-                    )
-                else:
-                    response = requests.post(
-                        url,
-                        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                        json={
-                            "model": model,
-                            "temperature": 0.1,
-                            "messages": [
-                                {"role": "system", "content": "أنت مترجم خدمات SMM إلى العربية. أعد JSON فقط."},
-                                {"role": "user", "content": prompt},
-                            ],
-                        },
-                        timeout=30,
-                    )
-                if response.status_code != 200:
-                    continue
-                response_data = response.json()
-                if provider_type == "gemini":
-                    content = (
-                        response_data.get("candidates", [{}])[0]
-                        .get("content", {})
-                        .get("parts", [{}])[0]
-                        .get("text", "")
-                    )
-                else:
-                    content = response_data.get("choices", [{}])[0].get("message", {}).get("content", "")
-                content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content.strip(), flags=re.IGNORECASE)
-                parsed = json.loads(content)
-                if isinstance(parsed, dict):
-                    parsed = [{"id": index, "name_ar": value} for index, value in parsed.items()]
-                for item in parsed if isinstance(parsed, list) else []:
-                    index = int(item.get("id", -1))
-                    value = str(item.get("name_ar", "")).strip()
-                    if 0 <= index < len(batch) and value:
-                        translated[batch[index]] = _arabic_only_service_name(value)
-                break
-            except Exception as exc:
-                logger.warning("تعذر ترجمة دفعة أسماء الخدمات عبر الذكاء الاصطناعي: %s", type(exc).__name__)
-    return translated
-
-def _prepare_import_services(services: list[dict]) -> list[dict]:
-    for service in services:
-        # اسم الموقع الأصلي لا يُترجم ولا يُعاد تشكيله. الاسم العربي
-        # الذي يظهر للأعضاء يحدده المالك لاحقاً من إعدادات الخدمة.
-        source_name = str(service.get("name", "") or service.get("type", "")).strip()
-        service["source_name"] = source_name
-        service["site_name"] = source_name
-        service["clean_name"] = _import_service_text(service)
-        service["name_ar"] = source_name or service["clean_name"]
-    return services
-
-def _service_matches_platform(service: dict, platform: str) -> bool:
-    if platform == "ALL":
-        return True
-    haystack = " ".join(str(service.get(key, "") or "") for key in ("name", "type", "category")).casefold()
-    return any(keyword.casefold() in haystack for keyword in _IMPORT_PLATFORM_KEYWORDS.get(platform, ()))
-
-def _service_matches_category(service: dict, category: str) -> bool:
-    if category == "other":
-        haystack = " ".join(str(service.get(key, "") or "") for key in ("name", "type", "category")).casefold()
-        return not any(keyword.casefold() in haystack for values in _IMPORT_CATEGORY_KEYWORDS.values() for keyword in values)
-    haystack = " ".join(str(service.get(key, "") or "") for key in ("name", "type", "category")).casefold()
-    return any(keyword.casefold() in haystack for keyword in _IMPORT_CATEGORY_KEYWORDS.get(category, ()))
-
-async def _begin_import_services(update, context, q, panel: int, platform: str, category: str | None = None):
-    await q.answer("⏳ جاري جلب الخدمات وترجمة أسمائها...", show_alert=False)
-    services = await asyncio.to_thread(smm_services_list, panel, True)
-    if not services:
-        await q.edit_message_text(
-            "❌ تعذر جلب الخدمات من الموقع.",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton("🔙 رجوع", callback_data=f"import_services:panel:{panel}")
-            ]]),
-        )
-        return
-
-    services = [service for service in services if _service_matches_platform(service, platform)]
-    if category:
-        category_services = [service for service in services if _service_matches_category(service, category)]
-        if category_services:
-            services = category_services
-
-    services = await asyncio.to_thread(_prepare_import_services, services)
-    context.user_data["import_services_list"] = services
-    context.user_data["import_selected_services"] = []
-    context.user_data["import_page"] = 0
-    context.user_data["import_panel"] = panel
-    context.user_data["import_platform"] = platform
-    context.user_data["import_target_category"] = category
-    await show_import_services_list(update, context, q, panel)
-
-async def cmd_import_services(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """أمر المالك: /import_services - استيراد خدمات من مواقع SMM"""
-    user = update.effective_user
-    if user.id != OWNER_ID:
-        await update.message.reply_text("⛔ هذا الأمر للمالك فقط.")
-        return
-
-    # عرض قائمة المواقع المتاحة
-    await update.message.reply_text(
-        "🌐 *استيراد الخدمات من المواقع*\n\n"
-        "اختر الموقع الذي تريد استيراد الخدمات منه:",
-        parse_mode=ParseMode.MARKDOWN,
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("1️⃣ SMMMAIN", callback_data="import_services:panel:1")],
-            [InlineKeyboardButton("2️⃣ JustAnotherPanel", callback_data="import_services:panel:2")],
-            [InlineKeyboardButton("3️⃣ SmmFollows", callback_data="import_services:panel:3")],
-        ])
-    )
-
-
-async def handle_import_services_callback(update, context, q, data, user, is_own):
-    """معالج أزرار استيراد الخدمات"""
-    if not is_own:
-        await q.answer("⛔ هذا الخيار للمالك فقط.", show_alert=True)
-        return
-
-    # ─── اختيار الموقع ───
-    if data.startswith("import_services:panel:"):
-        panel = int(data.split(":")[2])
-        context.user_data["import_panel"] = panel
-        site_name = PANEL_MAP.get(panel, PANEL_MAP[1])["name"]
-        
-        # عرض قائمة التطبيقات (المنصات)
-        await q.edit_message_text(
-            f"🌐 *استيراد الخدمات من {site_name}*\n\n"
-            "اختر المنصة (التطبيق):",
-            parse_mode=ParseMode.MARKDOWN,
-            reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📱 تيليجرام", callback_data="import_services:platform:tg")],
-                [InlineKeyboardButton("📸 انستغرام", callback_data="import_services:platform:ig")],
-                [InlineKeyboardButton("🎵 تيك توك", callback_data="import_services:platform:tt")],
-                [InlineKeyboardButton("💬 واتساب", callback_data="import_services:platform:wa")],
-                [InlineKeyboardButton("📘 فيس بوك", callback_data="import_services:platform:fb")],
-                [InlineKeyboardButton("▶️ يوتيوب", callback_data="import_services:platform:yt")],
-                [InlineKeyboardButton("👻 سناب شات", callback_data="import_services:platform:sc")],
-                [InlineKeyboardButton("🐦 تويتر", callback_data="import_services:platform:tw")],
-                [InlineKeyboardButton("🔄 جميع المنصات", callback_data="import_services:platform:ALL")],
-            ])
-        )
-        return
-
-    # ─── اختيار المنصة ───
-    if data.startswith("import_services:platform:"):
-        platform = data.split(":")[2]
-        panel = context.user_data.get("import_panel", 1)
-        context.user_data["import_platform"] = platform
-        context.user_data.pop("import_target_category", None)
-        await _begin_import_services(update, context, q, panel, platform)
-        return
-
-    # ─── اختيار خدمة من القائمة ───
-    if data.startswith("import_services:toggle:"):
-        parts = data.split(":")
-        if len(parts) < 3:
-            return
-        try:
-            service_index = int(parts[2])
-        except ValueError:
-            return
-        
-        services = context.user_data.get("import_services_list", [])
-        if service_index < 0 or service_index >= len(services):
-            await q.answer("⚠️ الخدمة غير موجودة.", show_alert=True)
-            return
-        
-        selected = context.user_data.get("import_selected_services", [])
-        if service_index in selected:
-            selected.remove(service_index)
-        else:
-            selected.append(service_index)
-        context.user_data["import_selected_services"] = selected
-        
-        # تحديث عرض القائمة
-        await show_import_services_list(update, context, q, context.user_data.get("import_panel", 1))
-        return
-
-    # ─── التنقل بين الصفحات ───
-    if data == "import_services:page_next":
-        context.user_data["import_page"] = context.user_data.get("import_page", 0) + 1
-        await show_import_services_list(update, context, q, context.user_data.get("import_panel", 1))
-        return
-
-    if data == "import_services:page_prev":
-        context.user_data["import_page"] = max(0, context.user_data.get("import_page", 1) - 1)
-        await show_import_services_list(update, context, q, context.user_data.get("import_panel", 1))
-        return
-
-    # ─── إضافة الخدمات المحددة ───
-    if data == "import_services:add_selected":
-        selected = context.user_data.get("import_selected_services", [])
-        if not selected:
-            await q.answer("⚠️ لم تحدد أي خدمة.", show_alert=True)
-            return
-        
-        # عرض تأكيد الإضافة
-        await show_import_services_confirmation(update, context, q)
-        return
-
-    # ─── تأكيد الإضافة ───
-    if data == "import_services:confirm":
-        await import_selected_services(update, context, q)
-        return
-
-    # ─── إلغاء ───
-    if data == "import_services:cancel":
-        context.user_data.pop("import_services_list", None)
-        context.user_data.pop("import_selected_services", None)
-        context.user_data.pop("import_panel", None)
-        context.user_data.pop("import_platform", None)
-        context.user_data.pop("import_target_category", None)
-        context.user_data.pop("import_page", None)
-        await q.edit_message_text(
-            "❌ تم إلغاء استيراد الخدمات.",
-            reply_markup=owner_settings_kb()
-        )
-        return
-
-    # ─── تعديل اسم خدمة ───
-    if data.startswith("import_services:edit_name:"):
-        parts = data.split(":")
-        try:
-            service_index = int(parts[2])
-        except ValueError:
-            return
-        
-        context.user_data["edit_import_service_index"] = service_index
-        context.user_data["state"] = "os_await_import_service_name"
-        
-        services = context.user_data.get("import_services_list", [])
-        if service_index < 0 or service_index >= len(services):
-            await q.answer("⚠️ الخدمة غير موجودة.", show_alert=True)
-            return
-        
-        service = services[service_index]
-        current_name = str(service.get("name_ar") or service.get("clean_name") or service.get("name", ""))
-        await q.edit_message_text(
-            f"✏️ *تعديل اسم الخدمة فقط*\n\n"
-            f"الاسم الحالي:\n{current_name}\n\n"
-            "أرسل الاسم الجديد فقط.\n"
-            "اسم الموقع الأصلي يبقى محفوظاً كما هو، وسيظهر الاسم الذي تكتبه للأعضاء "
-            "دون تغيير رقم الخدمة أو السعر أو الحدود:",
-            parse_mode=ParseMode.MARKDOWN
-        )
-        return
-
-    if data == "import_services:resume":
-        await show_import_services_list(
-            update,
-            context,
-            q,
-            context.user_data.get("import_panel", 1),
-        )
-        return
-
-
-async def show_import_services_list(update, context, q, panel):
-    """عرض قائمة الخدمات مع أزرار الاختيار"""
-    services = context.user_data.get("import_services_list", [])
-    selected = context.user_data.get("import_selected_services", [])
-    platform = context.user_data.get("import_platform", "ALL")
-    target_category = context.user_data.get("import_target_category")
-    
-    if not services:
-        await q.edit_message_text(
-            "❌ لا توجد خدمات متاحة.",
-            reply_markup=owner_settings_kb()
-        )
-        return
-    
-    # تقسيم الخدمات إلى صفحات
-    page_size = 10
-    total_services = len(services)
-    total_pages = max(1, (total_services + page_size - 1) // page_size)
-    
-    # الحصول على الصفحة الحالية من user_data
-    current_page = context.user_data.get("import_page", 0)
-    current_page = min(current_page, total_pages - 1)
-    
-    start = current_page * page_size
-    end = min(start + page_size, total_services)
-    
-    category_line = (
-        f"📂 الفئة: {CATEGORY_MAP.get(target_category, target_category)}\n"
-        if target_category
-        else ""
-    )
-    lines = [
-        (
-            f"📋 *الخدمات المتاحة* ({total_services} خدمة)\n"
-            f"📍 المنصة: {platform}\n"
-            f"{category_line}"
-            f"📄 الصفحة {current_page + 1}/{total_pages}\n"
-            f"✅ المحددة: {len(selected)}\n\n"
-            "اضغط على الخدمة لتحديدها أو إلغاء تحديدها:"
-        )
-    ]
-    
-    buttons = []
-    for i in range(start, end):
-        service = services[i]
-        cleaned_name = str(
-            service.get("name_ar")
-            or service.get("clean_name")
-            or service.get("name", "")
-        )
-        marked = "✅" if i in selected else "⬜"
-        buttons.append([
-            InlineKeyboardButton(
-                f"{marked} {cleaned_name}",
-                callback_data=f"import_services:toggle:{i}"
-            ),
-            InlineKeyboardButton(
-                "✏️",
-                callback_data=f"import_services:edit_name:{i}",
-            ),
-        ])
-    
-    # أزرار التنقل
-    nav_buttons = []
-    if current_page > 0:
-        nav_buttons.append(InlineKeyboardButton("⬅️ السابق", callback_data="import_services:page_prev"))
-    if current_page < total_pages - 1:
-        nav_buttons.append(InlineKeyboardButton("التالي ➡️", callback_data="import_services:page_next"))
-    if nav_buttons:
-        buttons.append(nav_buttons)
-    
-    # أزرار الإجراءات
-    action_buttons = []
-    if selected:
-        action_buttons.append(InlineKeyboardButton(f"✅ إضافة المحددة ({len(selected)})", callback_data="import_services:add_selected"))
-    action_buttons.append(InlineKeyboardButton("🔙 رجوع للمواقع", callback_data="import_services:panel:" + str(panel)))
-    action_buttons.append(InlineKeyboardButton("❌ إلغاء", callback_data="import_services:cancel"))
-    
-    buttons.append(action_buttons)
-    
-    await q.edit_message_text(
-        "\n".join(lines),
-        parse_mode=ParseMode.MARKDOWN,
-        reply_markup=InlineKeyboardMarkup(buttons)
-    )
-
-
-async def show_import_services_confirmation(update, context, q):
-    """عرض تأكيد إضافة الخدمات المحددة"""
-    selected = context.user_data.get("import_selected_services", [])
-    services = context.user_data.get("import_services_list", [])
-    panel = context.user_data.get("import_panel", 1)
-    
-    if not selected:
-        return
-    
-    lines = ["📋 *تأكيد إضافة الخدمات*\n\n"]
-    
-    for index in selected:
-        if index >= len(services):
-            continue
-        service = services[index]
-        cleaned_name = str(
-            service.get("name_ar")
-            or service.get("clean_name")
-            or service.get("name", "")
-        )
-        rate = float(service.get("rate", 0) or 0)
-        min_qty = int(service.get("min", 0) or 0)
-        max_qty = int(service.get("max", 0) or 0)
-        
-        # حساب السعر بالنقاط: 0.01 دولار = 1000 نقطة
-        price_per_1000 = rate * 100000
-        
-        lines.append(f"• {cleaned_name}")
-        lines.append(f"  └ 💰 {price_per_1000:.1f} نقطة/1000 | 📉 {min_qty} | 📈 {max_qty}")
-        lines.append("")
-    
-    lines.append("هل تريد إضافة هذه الخدمات؟")
-    
-    await q.edit_message_text(
-        "\n".join(lines),
-        parse_mode=ParseMode.MARKDOWN,
-        reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("✅ تأكيد الإضافة", callback_data="import_services:confirm")],
-            [InlineKeyboardButton("❌ إلغاء", callback_data="import_services:cancel")],
-        ])
-    )
-
-
-async def import_selected_services(update, context, q):
-    """إضافة الخدمات المحددة إلى قاعدة البيانات"""
-    selected = context.user_data.get("import_selected_services", [])
-    services = context.user_data.get("import_services_list", [])
-    panel = context.user_data.get("import_panel", 1)
-    platform = context.user_data.get("import_platform", "ALL")
-    target_category = context.user_data.get("import_target_category")
-    
-    if not selected:
-        return
-    
-    added = 0
-    errors = []
-    
-    for index in selected:
-        if index >= len(services):
-            continue
-        service = services[index]
-        
-        try:
-            api_id = int(service.get("service", 0))
-            cleaned_name = str(
-                service.get("name_ar")
-                or service.get("source_name")
-                or service.get("name", "")
-            ).strip()
-            rate = float(service.get("rate", 0) or 0)
-            min_qty = int(service.get("min", 0) or 0)
-            max_qty = int(service.get("max", 0) or 0)
-            desc = str(service.get("type", "") or service.get("source_name", ""))
-            
-            # حساب السعر بالنقاط: 0.01 دولار = 1000 نقطة
-            price_per_1000 = rate * 100000
-            
-            # استخدم الفئة التي اختارها المالك، أو خمّنها في مسار الاستيراد العام.
-            category = target_category or "other"
-            if not target_category:
-                service_name_lower = " ".join(
-                    str(service.get(key, "") or "")
-                    for key in ("name", "type", "category")
-                ).casefold()
-                for cat, keywords in _IMPORT_CATEGORY_KEYWORDS.items():
-                    if any(keyword.casefold() in service_name_lower for keyword in keywords):
-                        category = cat
-                        break
-            
-            with db_conn() as c:
-                existing = c.execute(
-                    "SELECT id FROM services WHERE panel=%s AND api_service_id=%s",
-                    (panel, api_id),
-                ).fetchone()
-                if existing:
-                    c.execute(
-                        """
-                        UPDATE services
-                        SET category=%s, platform=%s, source_name=%s, name_ar=%s, description=%s,
-                            min_qty=%s, max_qty=%s, price_per_point=%s, active=TRUE
-                        WHERE id=%s
-                        """,
-                        (
-                            category,
-                            platform,
-                            str(service.get("source_name") or service.get("name") or cleaned_name),
-                            cleaned_name,
-                            desc,
-                            min_qty,
-                            max_qty,
-                            price_per_1000,
-                            existing["id"],
-                        ),
-                    )
-                else:
-                    c.execute(
-                        """
-                        INSERT INTO services
-                            (category, api_service_id, panel, platform, source_name, name_ar, description,
-                             min_qty, max_qty, price_per_point)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                        """,
-                        (
-                            category,
-                            api_id,
-                            panel,
-                            platform,
-                            str(service.get("source_name") or service.get("name") or cleaned_name),
-                            cleaned_name,
-                            desc,
-                            min_qty,
-                            max_qty,
-                            price_per_1000,
-                        ),
-                    )
-            added += 1
-            
-        except Exception as e:
-            errors.append(f"خطأ في الخدمة #{index}: {str(e)}")
-    
-    # تنظيف حالة الاستيراد
-    context.user_data.pop("import_services_list", None)
-    context.user_data.pop("import_selected_services", None)
-    context.user_data.pop("import_panel", None)
-    context.user_data.pop("import_platform", None)
-    context.user_data.pop("import_target_category", None)
-    context.user_data.pop("import_page", None)
-    
-    result_text = f"✅ *تمت إضافة {added} خدمة بنجاح!*\n"
-    if errors:
-        result_text += f"\n⚠️ أخطاء: {len(errors)}\n"
-        result_text += "\n".join(f"• {e}" for e in errors[:5])
-    
-    await q.edit_message_text(
-        result_text,
-        parse_mode=ParseMode.MARKDOWN,
-        reply_markup=owner_settings_kb()
-    )
-
-
-async def handle_import_services_text(update, context):
-    """معالجة النصوص الخاصة باستيراد الخدمات"""
-    user = update.effective_user
-    text = update.message.text
-    state = context.user_data.get("state", "")
-    
-    # تعديل اسم خدمة
-    if state == "os_await_import_service_name":
-        if user.id != OWNER_ID:
-            return False
-        
-        service_index = context.user_data.get("edit_import_service_index")
-        services = context.user_data.get("import_services_list", [])
-        
-        if service_index is None or service_index >= len(services):
-            context.user_data["state"] = "main_menu"
-            await update.message.reply_text("⚠️ انتهت جلسة التعديل.")
-            return True
-        
-        # الاسم العربي يكتبه المالك يدوياً؛ لا نترجم اسم الموقع تلقائياً.
-        requested_name = text.strip()
-        if not requested_name:
-            await update.message.reply_text("⚠️ أرسل اسماً جديداً فقط.")
-            return True
-        new_name = requested_name
-        services[service_index]["name_ar"] = new_name
-        context.user_data["import_services_list"] = services
-        context.user_data.pop("edit_import_service_index", None)
-        context.user_data["state"] = "main_menu"
-        
-        await update.message.reply_text(
-            f"✅ تم تعديل الاسم إلى: {new_name}",
-            reply_markup=InlineKeyboardMarkup([[
-                InlineKeyboardButton(
-                    "🔙 رجوع لقائمة الخدمات",
-                    callback_data="import_services:resume",
-                )
-            ]])
-        )
-        return True
-    
-    return False
 
 if __name__ == "__main__":
     main()
+
+__all__ = [name for name in globals() if not name.startswith("__")]
