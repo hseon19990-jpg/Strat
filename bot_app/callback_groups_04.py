@@ -505,6 +505,31 @@ async def _handle_callback_group_04(update, context, q, data, user, is_own, is_s
                 ]]),
             )
             return
+        if data == "os:toggle_shutdown" and is_own:
+            new_val = "0" if is_shutdown_on() else "1"
+            set_setting("shutdown_mode", new_val)
+            from .maintenance_gate import reset_maintenance_cache
+            reset_maintenance_cache()
+            _warn = ""
+            if new_val == "1" and not get_shutdown_link():
+                _warn = "\n\n⚠️ رابط بوت الإيميلات غير مضبوط. اضغط «🔗 رابط بوت الإيميلات» وأرسله."
+            await q.edit_message_text(
+                f"🗑 وضع الحذف الآن: {'مفعّل ✅' if new_val == '1' else 'معطّل ❌'}\n\n"
+                + ("سيرى كل الأعضاء (عدا المالك) هذه الرسالة عند أي ضغطة:\n\n" + shutdown_message()
+                   if new_val == "1" else "البوت يعمل طبيعياً لجميع الأعضاء.") + _warn,
+                reply_markup=owner_settings_kb(), disable_web_page_preview=True)
+            return
+
+        if data == "os:shutdown_link" and is_own:
+            context.user_data["state"] = "os_await_shutdown_link"
+            await q.edit_message_text(
+                f"🔗 الرابط الحالي: {get_shutdown_link() or 'غير مضبوط'}\n\n"
+                "أرسل رابط دعوة المالك الخاص ببوت الإيميلات (مثل https://t.me/اسم_البوت?start=...)\n"
+                "أو أرسل 0 لحذف الرابط.",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 إلغاء", callback_data="owner_settings")]]),
+                disable_web_page_preview=True)
+            return
+
         if data == "os:toggle_maintenance" and is_own:
             current = int(get_setting("maintenance_mode") or "0")
             new_val = "0" if current else "1"

@@ -4711,6 +4711,21 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         context.user_data["state"] = "main_menu"
         return
 
+    if is_own and state == "os_await_shutdown_link":
+        value = text.strip()
+        if value == "0":
+            value = ""
+        elif not value.lower().startswith(("https://t.me/", "http://t.me/", "t.me/")) or " " in value:
+            await update.message.reply_text("⚠️ أرسل رابط تيليجرام صحيحاً يبدأ بـ https://t.me/ أو أرسل 0 للحذف.")
+            return
+        elif value.lower().startswith("t.me/"):
+            value = "https://" + value
+        set_setting("shutdown_email_bot_link", value)
+        context.user_data["state"] = "main_menu"
+        await update.message.reply_text(
+            "✅ تم حفظ الرابط." if value else "✅ تم حذف الرابط.", reply_markup=owner_settings_kb())
+        return
+
     if is_own and state == "os_await_support_label":
         new_label = text.strip()
         if not new_label:

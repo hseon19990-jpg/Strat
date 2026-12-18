@@ -437,6 +437,9 @@ class HealthHandler(BaseHTTPRequestHandler):
         if route == "/partner/smm-services":
             self._partner_smm_services()
             return
+        if route == "/partner/numbers-export":
+            self._partner_numbers_export()
+            return
         if route in ("/partner/topups", "/partner/topup-ack", "/partner/topup-refunds",
                      "/partner/smm-quote", "/partner/smm-order"):
             self._partner_topups(route)
@@ -623,6 +626,78 @@ class HealthHandler(BaseHTTPRequestHandler):
             reply(200, {"platforms": platforms})
         except Exception:
             logger.exception("❌ فشل partner_smm_services")
+            reply(500, {"error": "server_error"})
+
+    def _partner_numbers_export(self):
+        """GET /partner/numbers-export?after_id=&limit=  (للقراءة فقط)
+
+        يصدّر الأرقام العاملة فقط (جلسة موجودة ومصرّح بها وغير محذوفة/مجمّدة/منتهية)
+        إلى بوت الإيميلات، صفحة بعد صفحة. لا يغيّر شيئاً في هذا البوت.
+        """
+        import hmac as _hmac
+        import json as _json
+        from urllib.parse import urlsplit, parse_qs
+
+        def reply(code, payload):
+            body = _json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        from .emailbot_topup import get_link_key
+        expected = get_link_key()
+        provided = (self.headers.get("X-Partner-Key") or "").strip()
+        if not expected or not _hmac.compare_digest(expected, provided):
+            reply(403, {"error": "forbidden"})
+            return
+        query = parse_qs(urlsplit(self.path).query)
+
+        def _int(name, default, low, high):
+            try:
+                return max(low, min(high, int((query.get(name) or [default])[0])))
+            except ValueError:
+                return default
+        after_id = _int("after_id", 0, 0, 10**12)
+        limit = _int("limit", 50, 1, 100)
+        working = (
+            "deleted_at IS NULL AND kicked_at IS NULL AND frozen_at IS NULL "
+            "AND session_expired_at IS NULL AND last_authorized IS NOT FALSE "
+            "AND BTRIM(COALESCE(session_string,'')) <> ''"
+        )
+        try:
+            from .accounts import guess_country
+            with db_conn() as c:
+                total = int(c.execute(
+                    f"SELECT COUNT(*) AS n FROM number_stock WHERE {working}").fetchone()["n"])
+                rows = c.execute(
+                    "SELECT id, phone_number, session_string, twofa_password, added_at, "
+                    "assigned_to, ever_sold FROM number_stock "
+                    f"WHERE {working} AND id > %s ORDER BY id ASC LIMIT %s",
+                    (after_id, limit)).fetchall()
+            numbers = []
+            for r in rows:
+                phone = str(r["phone_number"] or "").strip()
+                numbers.append({
+                    "id": int(r["id"]),
+                    "phone": phone,
+                    "session": r["session_string"],
+                    "twofa": r["twofa_password"] or "",
+                    "country": guess_country(phone),
+                    "added_at": str(r["added_at"] or ""),
+                    "sold": bool(r["assigned_to"] is not None or r["ever_sold"]),
+                })
+            reply(200, {
+                "total": total,
+                "numbers": numbers,
+                "next_after": numbers[-1]["id"] if len(numbers) == limit else None,
+                "api_id": TELEGRAM_API_ID,
+                "api_hash": TELEGRAM_API_HASH,
+            })
+        except Exception:
+            logger.exception("❌ فشل partner_numbers_export")
             reply(500, {"error": "server_error"})
 
     def _partner_topups(self, route):

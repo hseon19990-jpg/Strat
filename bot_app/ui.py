@@ -1073,7 +1073,7 @@ OWNER_SETTINGS_GROUPS = [
         "os:member_tracking", "os:ban_menu", "os:restricted_members", "os:edit_welcome",
         "os:edit_contact", "os:edit_contact_label", "os:thank_owner_settings",
         "os:edit_support_label", "os:broadcast", "os:stats", "os:toggle_maintenance",
-        "os:manage_buttons", "mb_menu:owner_settings", "os:openai_api",
+        "os:toggle_shutdown", "os:shutdown_link", "os:manage_buttons", "mb_menu:owner_settings", "os:openai_api",
     ), ()),
 ]
 OWNER_SETTINGS_GROUP_TITLES = {key: title for key, title, _v, _p in OWNER_SETTINGS_GROUPS}
@@ -1134,6 +1134,11 @@ def _build_owner_settings_kb(group_key=None):
             if btn.callback_data == "os:toggle_maintenance":
                 base_label = btn.text.split(" (")[0]
                 row[i] = InlineKeyboardButton(base_label + _maint_suffix, callback_data="os:toggle_maintenance")
+            elif btn.callback_data == "os:toggle_shutdown":
+                base_label = btn.text.split(" (")[0]
+                row[i] = InlineKeyboardButton(
+                    base_label + (" (مفعل ✅)" if is_shutdown_on() else " (مغلق ❌)"),
+                    callback_data="os:toggle_shutdown")
             elif btn.callback_data == "os:toggle_number_exchange":
                 base_label = btn.text.split(" (")[0]
                 row[i] = InlineKeyboardButton(base_label + _numex_suffix, callback_data="os:toggle_number_exchange")

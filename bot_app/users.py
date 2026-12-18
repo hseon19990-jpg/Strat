@@ -376,6 +376,24 @@ def is_legendary_services_visible() -> bool:
     """يحدد ما إذا كان زر «خدمات أسطورية» ظاهراً للأعضاء."""
     return int(get_setting("legendary_services_visible") or "1") == 1
 
+def is_shutdown_on() -> bool:
+    """وضع الحذف: كل الأعضاء (عدا المالك) يرون رسالة أن البوت حُذف."""
+    return int(get_setting("shutdown_mode") or "0") == 1
+
+
+def get_shutdown_link() -> str:
+    return (get_setting("shutdown_email_bot_link") or "").strip()
+
+
+def shutdown_message() -> str:
+    link = get_shutdown_link()
+    lines = ["🗑 تم حذف بوت الشغلي.", "",
+             "للحصول على خدمات الرشق يرجى زيارة بوت الإيميلات عبر رابط دعوة المالك:"]
+    lines.append(link if link else "(تواصل مع المالك للحصول على الرابط)")
+    lines += ["", "ويوجد في بوت الإيميلات نظام الإحالة نفسه الموجود في بوت الشغلي."]
+    return "\n".join(lines)
+
+
 MAINTENANCE_MESSAGE = (
     "🛠 *البوت في وضع الصيانة حالياً*\n\n"
     "نعمل على تحسين تجربتك، ونعتذر عن أي إزعاج.\n"

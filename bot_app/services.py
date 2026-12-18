@@ -512,6 +512,8 @@ BUILTIN_DEFAULTS = {
         ("📢 رسالة جماعية", "os:broadcast", 2),
         ("📊 إحصائيات", "os:stats", 2),
         ("🛠 وضع الصيانة", "os:toggle_maintenance", 2),
+        ("🗑 وضع الحذف", "os:toggle_shutdown", 2),
+        ("🔗 رابط بوت الإيميلات", "os:shutdown_link", 2),
         ("📱 استبدال الأرقام", "os:toggle_number_exchange", 2),
         ("🏆 الأكثر إرسالاً لرابط الدعوة", "os:top_referrers", 2),
         ("🎯 مسابقة رابط الدعوة", "os:referral_contest", 1),

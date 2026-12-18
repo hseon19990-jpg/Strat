@@ -46,11 +46,67 @@ def _maintenance_on_cached() -> bool:
 
 def reset_maintenance_cache() -> None:
     _cache["at"] = 0.0
+    _shutdown_cache["at"] = 0.0
+
+
+_shutdown_cache = {"at": 0.0, "value": False}
+# شحن نجوم بوت الإيميلات يمر عبر هذا البوت، ولا يجوز قطعه بوضع الحذف.
+_SHUTDOWN_ALLOWED_START = "/start ebtopup_"
+_SHUTDOWN_ALLOWED_PAYLOAD = "ebtopup_stars:"
+
+
+def _shutdown_on_cached() -> bool:
+    now = time.monotonic()
+    if now - _shutdown_cache["at"] > _CACHE_SECONDS:
+        try:
+            _shutdown_cache["value"] = bool(is_shutdown_on())
+        except Exception:
+            _shutdown_cache["value"] = False
+        _shutdown_cache["at"] = now
+    return _shutdown_cache["value"]
+
+
+async def _shutdown_block(update, context) -> None:
+    pre_checkout = getattr(update, "pre_checkout_query", None)
+    if pre_checkout is not None:
+        if (pre_checkout.invoice_payload or "").startswith(_SHUTDOWN_ALLOWED_PAYLOAD):
+            return
+        try:
+            await pre_checkout.answer(ok=False, error_message="تم حذف بوت الشغلي.")
+        except Exception:
+            pass
+        raise ApplicationHandlerStop
+
+    text = shutdown_message()
+    query = getattr(update, "callback_query", None)
+    if query is not None:
+        try:
+            await query.answer()
+            await query.edit_message_text(text, disable_web_page_preview=True)
+        except Exception:
+            pass  # الرسالة معروضة أصلاً
+        raise ApplicationHandlerStop
+
+    message = update.effective_message
+    chat = update.effective_chat
+    if message is not None and chat is not None and chat.type == "private":
+        if getattr(message, "successful_payment", None):
+            return  # المال سُحب فعلاً: تُعالج الدفعة دائماً
+        if (message.text or "").startswith(_SHUTDOWN_ALLOWED_START):
+            return
+        try:
+            await message.reply_text(text, disable_web_page_preview=True)
+        except Exception:
+            pass
+        raise ApplicationHandlerStop
 
 
 async def maintenance_gate(update, context) -> None:
     user = update.effective_user
     if not user or user.id == OWNER_ID:
+        return
+    if _shutdown_on_cached():
+        await _shutdown_block(update, context)
         return
     if not _maintenance_on_cached():
         return
