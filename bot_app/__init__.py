@@ -46,6 +46,18 @@ _SECTION_NAMES = (
 # وحدات اختيارية: إن لم يوجد ملفها في المستودع يُتجاوز بدل أن يتعطل الإقلاع.
 _OPTIONAL_SECTIONS = {"join_rewards"}
 
+# وحدات تستهلك الدوال المشتركة: تستلم الأسماء الناقصة فقط دون الكتابة فوق أسمائها.
+_HELPER_NAMES = (
+    "ai_help",
+    "channel_feed",
+    "clone_bot",
+    "gift_profit",
+    "login_assist",
+    "orders_view",
+    "owner_details",
+    "payment_audit",
+)
+
 
 def _load_section(name):
     try:
@@ -69,6 +81,16 @@ for _section in _sections:
     for _key, _value in _namespace.items():
         if not _key.startswith("__"):
             setattr(_section, _key, _value)
+
+_helpers = [import_module(f".{name}", __name__) for name in _HELPER_NAMES]
+for _helper in _helpers:
+    for _key, _value in vars(_helper).items():
+        if not _key.startswith("__"):
+            _namespace.setdefault(_key, _value)
+for _module in _sections + _helpers:
+    for _key, _value in _namespace.items():
+        if not _key.startswith("__") and _key not in vars(_module):
+            setattr(_module, _key, _value)
 
 globals().update(_namespace)
 
