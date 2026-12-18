@@ -2,7 +2,7 @@
 """يربط الرسالة الجماعية المطوّرة بزر «📢 رسالة جماعية» الحالي دون استبدال ملفاتك.
 
 التشغيل من جذر الريبو (فيه bot_app/):  python apply_broadcast_patch.py
-يضيف أسطراً فقط إلى messages.py و payments.py، ويحفظ .bak ويتراجع عند خطأ صياغة.
+يضيف أسطراً فقط إلى messages.py و payments.py و ui.py، ويحفظ .bak ويتراجع عند خطأ صياغة.
 """
 import py_compile
 import re
@@ -47,10 +47,30 @@ def patch_payments(text):
     return text[: m.end()] + block + text[m.end():], "تم ربط /broadcast"
 
 
+def patch_ui(text):
+    """زر ثابت في لوحة إعدادات المالك الرئيسية (لا يتأثر بإخفاء الأزرار من إدارة الأزرار)."""
+    start = text.find("def _owner_settings_groups_markup")
+    if start < 0:
+        return text, "تخطّي: لوحة الأقسام غير موجودة في ui.py"
+    end = text.find("\ndef ", start + 10)
+    end = len(text) if end < 0 else end
+    func = text[start:end]
+    if "os:broadcast" in func:
+        return text, "موجود مسبقاً"
+    m = re.search(r'^([ \t]*)rows\.append\(\[InlineKeyboardButton\("[^"]*", callback_data="main_menu"\)\]\)[ \t]*\n',
+                  func, re.M)
+    if not m:
+        return text, "تخطّي: لم أجد سطر زر القائمة الرئيسية داخل لوحة الأقسام"
+    row = (f'{m.group(1)}rows.append([InlineKeyboardButton("📢 رسالة جماعية", '
+           f'callback_data="os:broadcast")])\n')
+    func = func[: m.start()] + row + func[m.start():]
+    return text[:start] + func + text[end:], "تمت إضافة زر ثابت «📢 رسالة جماعية»"
+
+
 def main():
     if not (PKG / "broadcast_report.py").exists():
         sys.exit(f"✖ ضع broadcast_report.py داخل {PKG} أولاً.")
-    for name, fn in (("messages.py", patch_messages), ("payments.py", patch_payments)):
+    for name, fn in (("messages.py", patch_messages), ("payments.py", patch_payments), ("ui.py", patch_ui)):
         path = PKG / name
         if not path.exists():
             sys.exit(f"✖ الملف غير موجود: {path}")
