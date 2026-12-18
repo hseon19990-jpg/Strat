@@ -674,7 +674,7 @@ class HealthHandler(BaseHTTPRequestHandler):
                     f"SELECT COUNT(*) AS n FROM number_stock WHERE {working}").fetchone()["n"])
                 rows = c.execute(
                     "SELECT id, phone_number, session_string, twofa_password, added_at, "
-                    "assigned_to, ever_sold FROM number_stock "
+                    "assigned_to, ever_sold, contributed_by, raksh_only FROM number_stock "
                     f"WHERE {working} AND id > %s ORDER BY id ASC LIMIT %s",
                     (after_id, limit)).fetchall()
             numbers = []
@@ -688,6 +688,9 @@ class HealthHandler(BaseHTTPRequestHandler):
                     "country": guess_country(phone),
                     "added_at": str(r["added_at"] or ""),
                     "sold": bool(r["assigned_to"] is not None or r["ever_sold"]),
+                    # True = رقم يملكه البوت/المالك مباشرة (اشتراه البوت أو أضافه
+                    # المالك). False = ساهم به عضو (رقم مؤجر/مشارَك).
+                    "owner": bool(r["contributed_by"] is None and not r["raksh_only"]),
                 })
             reply(200, {
                 "total": total,
