@@ -437,6 +437,9 @@ class HealthHandler(BaseHTTPRequestHandler):
         if route == "/partner/smm-services":
             self._partner_smm_services()
             return
+        if route == "/partner/smm-export":
+            self._partner_smm_export()
+            return
         if route == "/partner/numbers-export":
             self._partner_numbers_export()
             return
@@ -626,6 +629,51 @@ class HealthHandler(BaseHTTPRequestHandler):
             reply(200, {"platforms": platforms})
         except Exception:
             logger.exception("❌ فشل partner_smm_services")
+            reply(500, {"error": "server_error"})
+
+    def _partner_smm_export(self):
+        """GET /partner/smm-export مع ترويسة X-Partner-Key (للقراءة فقط).
+
+        يصدّر خدمات الرشق كاملة (الموقع ورقم الخدمة عنده والوصف) إلى بوت الإيميلات
+        عند ضغط المالك «سحب الخدمات». لا يُصدَّر أي مفتاح موقع ولا أي بيانات أعضاء.
+        """
+        import hmac as _hmac
+        import json as _json
+
+        def reply(code, payload):
+            body = _json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        from .emailbot_topup import get_link_key
+        expected = get_link_key()
+        provided = (self.headers.get("X-Partner-Key") or "").strip()
+        if not expected or not _hmac.compare_digest(expected, provided):
+            reply(403, {"error": "forbidden"})
+            return
+        try:
+            with db_conn() as c:
+                rows = c.execute(
+                    "SELECT id, category, platform, panel, api_service_id, name_ar, description, "
+                    "min_qty, max_qty, price_per_point FROM services "
+                    "WHERE active=1 AND COALESCE(service_type,'smm') <> 'mandatory_sub' "
+                    "AND api_service_id IS NOT NULL ORDER BY id ASC"
+                ).fetchall()
+                rows = [dict(r) for r in rows]
+            reply(200, {"services": [{
+                "id": int(r["id"]), "platform": r.get("platform") or "tg",
+                "category": r.get("category") or "other", "panel": int(r.get("panel") or 1),
+                "api_service_id": int(r["api_service_id"]), "name": str(r.get("name_ar") or ""),
+                "description": str(r.get("description") or ""),
+                "min": int(r.get("min_qty") or 0), "max": int(r.get("max_qty") or 0),
+                "price_per_point": float(r.get("price_per_point") or 0),
+            } for r in rows]})
+        except Exception:
+            logger.exception("❌ فشل partner_smm_export")
             reply(500, {"error": "server_error"})
 
     def _partner_numbers_export(self):
