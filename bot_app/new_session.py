@@ -466,6 +466,9 @@ async def maybe_auto_clone_session_from_message(update: Update, context: Context
     message = update.effective_message
     if not user or user.id != OWNER_ID or not message:
         return False
+    # ملف تصدير بوت الإيميلات يحوي جلسات كثيرة: يعالجه مستورد الأرقام لا الكشف التلقائي.
+    if context.user_data.get("state") == "os_await_emailbot_numbers":
+        return False
 
     candidate = None
     fname = "session"

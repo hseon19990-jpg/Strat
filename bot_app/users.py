@@ -636,6 +636,9 @@ REFERRAL_MAX_LEVELS = 10
 
 def get_referral_reward_type() -> str:
     """نوع مكافأة الإحالة المختار من المالك: points أو jewels (واحد فقط)."""
+    if str(get_setting("lite_mode") or "0").strip() == "1":
+        # وضع «الرشق فقط»: مكافأة الإحالة بالنقاط دائماً.
+        return "points"
     value = (get_setting("referral_reward_type") or "points").strip().lower()
     return value if value in REFERRAL_REWARD_TYPES else "points"
 

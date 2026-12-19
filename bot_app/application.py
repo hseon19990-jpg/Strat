@@ -16,6 +16,12 @@ from . import shared as _shared
 globals().update({key: value for key, value in vars(_shared).items() if not key.startswith("__")})
 from telegram.ext import ExtBot, Updater
 
+# مهام تتوقف أثناء وضع «الرشق فقط» (لا تمس الرشق ولا تسوية الطلبات/المدفوعات).
+from .lite_mode import lite_guard
+award_weekly_top_referrers_job = lite_guard(award_weekly_top_referrers_job)
+run_reaction_ops_job = lite_guard(run_reaction_ops_job)
+run_funding_boost_job = lite_guard(run_funding_boost_job)
+
 class ResilientExtBot(ExtBot):
     """Let polling handle Telegram bootstrap retries instead of blocking on getMe()."""
 
@@ -250,6 +256,9 @@ def main():
     # بوابة الصيانة تعمل قبل جميع المعالجات
     from .maintenance_gate import maintenance_gate
     app.add_handler(TypeHandler(Update, maintenance_gate), group=-1)
+    # وضع «الرشق فقط»: يعمل قبل بوابة الصيانة (group=-2) ولا يؤثر على المالك.
+    from .lite_mode import lite_gate
+    app.add_handler(TypeHandler(Update, lite_gate), group=-2)
 
     app.add_handler(CommandHandler("start",     cmd_start))
     app.add_handler(CommandHandler("setbuttonemoji", cmd_set_button_emoji))
@@ -642,23 +651,23 @@ def main():
         from .session_health import session_health_daily_job
         app.job_queue.run_repeating(session_health_daily_job, interval=3600, first=150)
         from .channel_feed import run_channel_feed_job
-        app.job_queue.run_repeating(run_channel_feed_job, interval=30, first=20)
+        app.job_queue.run_repeating(lite_guard(run_channel_feed_job), interval=30, first=20)
         from .owner_details import run_owner_alerts_job
         app.job_queue.run_repeating(run_owner_alerts_job, interval=600, first=90)
         from .owner_details import run_daily_report_job
         app.job_queue.run_repeating(run_daily_report_job, interval=60, first=40)
         from .external_bot_link import run_external_bot_link_job
-        app.job_queue.run_repeating(run_external_bot_link_job, interval=60, first=75)
+        app.job_queue.run_repeating(lite_guard(run_external_bot_link_job), interval=60, first=75)
         from .roulette_watch import run_roulette_watch_job
-        app.job_queue.run_repeating(run_roulette_watch_job, interval=30, first=35)
+        app.job_queue.run_repeating(lite_guard(run_roulette_watch_job), interval=30, first=35)
         from .roulette_fast import run_roulette_fast_keeper
-        app.job_queue.run_repeating(run_roulette_fast_keeper, interval=30, first=25)
+        app.job_queue.run_repeating(lite_guard(run_roulette_fast_keeper), interval=30, first=25)
         from .member_audit import ma_monitor_job
-        app.job_queue.run_repeating(ma_monitor_job, interval=300, first=100)
+        app.job_queue.run_repeating(lite_guard(ma_monitor_job), interval=300, first=100)
         from .buyback import process_buyback_twofa_reset_job
         app.job_queue.run_repeating(process_buyback_twofa_reset_job, interval=3600, first=200)
         from .star_market import starmkt_refresh_ton_price_job
-        app.job_queue.run_repeating(starmkt_refresh_ton_price_job, interval=600, first=50)
+        app.job_queue.run_repeating(lite_guard(starmkt_refresh_ton_price_job), interval=600, first=50)
         from .orders_view import ov_schedule_daily_report
         ov_schedule_daily_report(app.job_queue)
         logger.info("🔧 تم تفعيل حلقة الإصلاح التلقائي للحسابات (كل 30 ثانية)")

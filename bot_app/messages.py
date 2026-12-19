@@ -7739,6 +7739,12 @@ async def handle_unsupported_message(update: Update, context: ContextTypes.DEFAU
         await handle_new_session_document(update, context)
         return
 
+    # ── استيراد أرقام من بوت الإيميلات: ملف التصدير JSON ──
+    if is_own and state == "os_await_emailbot_numbers" and update.message.document:
+        from .emailbot_import import handle_import_document
+        await handle_import_document(update, context)
+        return
+
     # بعض تطبيقات تيليجرام ترسل الفيديو كملف بمحرر MIME أو امتداد غير قياسي،
     # لذلك نعيده لمسار الستوريات حتى لا يرفضه معالج الوسائط العام.
     if is_own and state == "os_story_upload" and update.message.document:

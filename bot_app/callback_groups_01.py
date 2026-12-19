@@ -289,16 +289,33 @@ async def _handle_callback_group_01(update, context, q, data, user, is_own, is_s
                 await proceed_after_mandatory(update, context, edit=True)
             return
 
+        _lm_notice = ""
+        if data in {"lm:on", "lm:off"} and is_own:
+            # زرّا المالك في القائمة الرئيسية: إلغاء كل شيء (رشق فقط) / إرجاع كل شيء.
+            from .lite_mode import set_lite_mode
+            set_lite_mode(data == "lm:on")
+            _lm_notice = (
+                "🧊 فُعِّل وضع «الرشق فقط»: الأعضاء يرون 🔥 رشق + 🔗 رابط الإحالة فقط.\n\n"
+                if data == "lm:on" else
+                "♻️ عاد البوت كما كان بكل أقسامه وإعداداته وبياناته.\n\n"
+            )
+            data = "main_menu"
+
         if data == "main_menu":
             context.user_data["state"] = "main_menu"
             db_user = get_user(user.id)
             pts = db_user["points"] if db_user else 0
             jewels = (db_user or {}).get("jewels") or 0
             menu_text = (
+                f"{_lm_notice}"
                 f"🏠 *القائمة الرئيسية*\n"
                 f"💰 رصيدك: {pts} نقطة\n"
                 f"💎 مجوهراتك: {fmt_jewel_amount(jewels)}"
             )
+            if is_own:
+                from .lite_mode import is_lite_mode_on as _lite_status_on
+                if _lite_status_on():
+                    menu_text += "\n🧊 وضع الرشق فقط: *مفعّل*"
             menu_kb = main_menu_kb(
                 is_own,
                 is_supervisor_user=is_supervisor_cb,
@@ -1369,19 +1386,24 @@ async def _handle_callback_group_01(update, context, q, data, user, is_own, is_s
             return
 
         if data == "referral":
-            await q.edit_message_text(
-                "👻 *رابط الدعوة*\n\nاختر ما تريد:",
-                parse_mode=ParseMode.MARKDOWN,
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("🔗 رابط دعوتي", callback_data="referral:my_link")],
+            from .lite_mode import is_lite_mode_on
+            _ref_rows = [[InlineKeyboardButton("🔗 رابط دعوتي", callback_data="referral:my_link")]]
+            if not (is_lite_mode_on() and not is_own):
+                _ref_rows += [
                     [InlineKeyboardButton("🏆 الأكثر دعوةً", callback_data="referral:top")],
                     [InlineKeyboardButton("🥇 تصنيف المسابقة", callback_data="referral_contest_view")],
-                    [InlineKeyboardButton("🔙 رجوع", callback_data="main_menu")],
-                ])
+                ]
+            _ref_rows.append([InlineKeyboardButton("🔙 رجوع", callback_data="main_menu")])
+            from .lite_mode import REFERRAL_RESET_NOTE
+            await q.edit_message_text(
+                f"👻 *رابط الدعوة*\n\n{REFERRAL_RESET_NOTE}\n\nاختر ما تريد:",
+                parse_mode=ParseMode.MARKDOWN,
+                reply_markup=InlineKeyboardMarkup(_ref_rows)
             )
             return
 
         if data == "referral:my_link":
+            from .lite_mode import REFERRAL_RESET_NOTE
             bot_username = (await context.bot.get_me()).username
             link = f"https://t.me/{bot_username}?start={user.id}"
             rp   = get_setting("referral_points") or "30"
@@ -1417,7 +1439,8 @@ async def _handle_callback_group_01(update, context, q, data, user, is_own, is_s
                 f"✅ تحصل على *{fmt_referral_amount(_rt, _l1)}* لكل صديق يُكمل التحقق عبر رابطك (المستوى 1)\n"
                 f"{_levels_block}"
                 f"👥 إحالات مكتملة (حصلت على مكافأتها): {credited} شخص{pending_line}\n"
-                f"{_bal_line}",
+                f"{_bal_line}\n\n"
+                f"{REFERRAL_RESET_NOTE}",
                 parse_mode=ParseMode.MARKDOWN,
                 reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 رجوع", callback_data="referral")]])
             )

@@ -505,6 +505,45 @@ async def _handle_callback_group_04(update, context, q, data, user, is_own, is_s
                 ]]),
             )
             return
+        if data == "os:add_anything" and is_own:
+            from .emailbot_import import show_add_anything
+            await show_add_anything(update, context)
+            return
+        if data == "os:import_emailbot" and is_own:
+            from .emailbot_import import prompt_import
+            await prompt_import(update, context)
+            return
+        if data in {"os:lite_on", "os:lite_off", "os:lite_status"} and is_own:
+            from .lite_mode import set_lite_mode, is_lite_mode_on
+            if data == "os:lite_on":
+                set_lite_mode(True)
+            elif data == "os:lite_off":
+                set_lite_mode(False)
+            _on = is_lite_mode_on()
+            if _on:
+                _body = (
+                    "🧊 *وضع الرشق فقط: مفعّل*\n\n"
+                    "الأعضاء يرون الآن زرين فقط:\n"
+                    "• 🔥 رشق (بالحسابات التي يملك البوت جلستها)\n"
+                    "• 🔗 رابط الإحالة (المكافأة بالنقاط)\n\n"
+                    "كل ما عداهما متوقف للأعضاء، وقائمتك أنت كاملة كما هي.\n"
+                    "اضغط «♻️ إرجاع كل شيء» لإعادة البوت كما كان."
+                )
+            else:
+                _body = (
+                    "♻️ *وضع الرشق فقط: معطّل*\n\n"
+                    "عاد البوت كما كان بكل أقسامه وإعداداته وبياناته."
+                )
+            try:
+                await q.edit_message_text(
+                    _body,
+                    parse_mode=ParseMode.MARKDOWN,
+                    reply_markup=owner_settings_kb(),
+                )
+            except Exception:
+                await q.answer("لم يتغير شيء.")
+            return
+
         if data == "os:toggle_shutdown" and is_own:
             new_val = "0" if is_shutdown_on() else "1"
             set_setting("shutdown_mode", new_val)

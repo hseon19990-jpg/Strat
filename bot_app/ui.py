@@ -381,6 +381,14 @@ def main_menu_kb(
     is_supervisor_user=False,
     is_number_admin_user=False,
 ):
+    # وضع «الرشق فقط»: الأعضاء يرون زرين فقط (المالك يبقى بقائمته الكاملة).
+    from .lite_mode import is_lite_mode_on
+    if is_lite_mode_on() and not is_owner:
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔥 رشق", callback_data="raksh_menu")],
+            [InlineKeyboardButton("🔗 رابط الإحالة", callback_data="referral")],
+        ])
+
     # المالك والأعضاء يستخدمون قائمة main نفسها وبنفس الأسماء والترتيب.
     menu_items = _filtered_main_menu_items(is_owner)
 
@@ -427,6 +435,18 @@ def main_menu_kb(
     if is_owner:
         # أزرار المالك الثابتة: تُعرض دائماً حتى لو لم تكن مسجلة في قاعدة بيانات الأزرار.
         rows.insert(0, [InlineKeyboardButton("📊 زر التفاصيل", callback_data="od:menu")])
+        # أزرار المالك السريعة (فوق زر التفاصيل): أُدرجت بالعكس فتظهر بهذا الترتيب.
+        rows.insert(0, [InlineKeyboardButton("➕ إضافة كود أو أي شيء", callback_data="os:add_anything")])
+        rows.insert(0, [InlineKeyboardButton("📥 استيراد أرقام من بوت الإيميلات", callback_data="os:import_emailbot")])
+        from .lite_mode import is_lite_mode_on as _lite_on_now
+        _lite_flag = _lite_on_now()
+        rows.insert(0, [
+            InlineKeyboardButton(
+                "🧊 إلغاء كل شيء (رشق فقط)" + (" ✅" if _lite_flag else ""),
+                callback_data="lm:on",
+            ),
+            InlineKeyboardButton("♻️ إرجاع كل شيء", callback_data="lm:off"),
+        ])
     if is_supervisor_user:
         rows.append([InlineKeyboardButton("🛡 لوحة المشرف", callback_data="sv:panel")])
     if is_number_admin_user:
@@ -1245,6 +1265,14 @@ def _owner_settings_groups_markup():
     rows.insert(0, [
         InlineKeyboardButton("📊 زر التفاصيل", callback_data="od:menu"),
         InlineKeyboardButton("⭐ استرجاع النجوم", callback_data="ebx:menu"),
+    ])
+    from .lite_mode import lite_status_label
+    rows.insert(0, [
+        InlineKeyboardButton("🧊 إلغاء كل شيء (رشق فقط)", callback_data="os:lite_on"),
+        InlineKeyboardButton("♻️ إرجاع كل شيء", callback_data="os:lite_off"),
+    ])
+    rows.insert(0, [
+        InlineKeyboardButton(f"وضع الرشق فقط: {lite_status_label()}", callback_data="os:lite_status"),
     ])
     rows.append([InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="main_menu")])
     return InlineKeyboardMarkup(rows)
