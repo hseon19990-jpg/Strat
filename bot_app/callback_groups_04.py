@@ -513,6 +513,10 @@ async def _handle_callback_group_04(update, context, q, data, user, is_own, is_s
             from .emailbot_import import prompt_import
             await prompt_import(update, context)
             return
+        if data.startswith("os:emailbot_import:") and is_own:
+            from .emailbot_import import handle_emailbot_import_choice
+            await handle_emailbot_import_choice(update, context, q, data, user, is_own)
+            return
         if data in {"os:lite_on", "os:lite_off", "os:lite_status"} and is_own:
             from .lite_mode import set_lite_mode, is_lite_mode_on
             if data == "os:lite_on":

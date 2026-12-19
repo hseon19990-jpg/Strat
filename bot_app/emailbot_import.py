@@ -7,13 +7,29 @@
    `emailbot_numbers_for_strat.json` يحوي أرقام المالك وجلساتها وكلمات 2FA
    المعروفة، ومعها القنوات الإجبارية المضبوطة في بوت الإيميلات.
 2) في هذا البوت (المالك): «📥 استيراد أرقام من بوت الإيميلات» ← أرسل الملف.
+3) بعد تحليل الملف يُعرض زرّان لاختيار طريقة الاستيراد:
+   - «📥 استيراد مباشر (نفس الجلسة)»: يحفظ جلسة بوت الإيميلات كما هي —
+     نفس الجلسة تعمل في البوتين معاً.
+   - «🔁 أخذ الجلسة»: لكل رقم، يفتح جلسة تيليجرام جديدة كلياً (مفتاح دخول
+     مختلف تماماً عبر qr_login + AcceptLoginTokenRequest، نفس آلية "إنشاء
+     جلسة جديدة" في new_session.py)، يطرد منها كل الجلسات الأخرى (ومنها
+     جلسة بوت الإيميلات القديمة)، ثم يحفظ الجلسة الجديدة فقط. أبطأ لأنه
+     طلب شبكة فعلي لكل حساب (نحو ثانية ونصف بين كل حساب والذي يليه)، لكنه
+     يفصل الجلستين تماماً فلا تتشاركان أي مفتاح دخول.
 
-ما يحدث عند الاستيراد:
+ما يحدث عند الاستيراد (في الطريقتين):
 - كل رقم جديد يُضاف لمخزون الرشق فقط (raksh_only): يُستخدم في الرشق ولا يُباع.
-- رقم موجود وسليم لا يُمس (تُكمَّل كلمة 2FA إن كانت ناقصة عنده فقط).
-- رقم موجود لكن محذوف/منتهي الجلسة تُحدَّث جلسته من الملف.
+- رقم موجود وسليم لا يُمس (تُكمَّل كلمة 2FA إن كانت ناقصة عنده فقط) في
+  الاستيراد المباشر؛ في «أخذ الجلسة» تُستبدل جلسته بالجلسة الجديدة دائماً.
+- رقم موجود لكن محذوف/منتهي الجلسة تُحدَّث جلسته من الملف (أو من الجلسة
+  الجديدة في «أخذ الجلسة»).
 - القنوات الإجبارية تُضاف كقنوات إجبارية هنا بعد التأكد أن البوت مشرف فيها
   (نفس شرط إضافتها يدوياً، حتى لا يُقفل الأعضاء بقناة لا يستطيع البوت فحصها).
+
+«أخذ الجلسة» يتطلب TELEGRAM_API_ID و TELEGRAM_API_HASH مضبوطَين (نفس
+المتطلب الذي تعتمده new_session.py)؛ وفي حساب بكلمة 2FA مجهولة لا تُنشأ
+جلسة جديدة فوراً، بل تُطرَد الجلسات الأخرى وتُجدوَل مهلة تيليجرام الرسمية
+(نحو أسبوع)، ثم تكتمل تلقائياً — تماماً كما في «إنشاء جلسة جديدة».
 """
 
 import asyncio
@@ -27,10 +43,15 @@ from telethon.sessions import StringSession
 
 from . import shared as _shared
 from .database import db_conn
+from .new_session import create_fresh_session
 
 globals().update({key: value for key, value in vars(_shared).items() if not key.startswith("__")})
 
 _log = logging.getLogger(__name__)
+
+# ملف مُحلَّل بانتظار اختيار المالك لطريقة الاستيراد (مباشر/أخذ الجلسة).
+# بالذاكرة فقط (ليس بقاعدة البيانات): مالك واحد لكل بوت، ويُستهلك بضغطة واحدة.
+_PENDING_IMPORTS: dict = {}
 
 EMAILBOT_IMPORT_STATE = "os_await_emailbot_numbers"
 EXPORT_FORMAT = "emailbot-numbers-v1"
@@ -279,7 +300,7 @@ async def handle_import_document(update: Update, context: ContextTypes.DEFAULT_T
     if document.file_size and document.file_size > MAX_FILE_BYTES:
         await message.reply_text("⚠️ الملف أكبر من الحد المسموح (15MB).", reply_markup=back)
         return
-    progress = await message.reply_text("⏳ جارٍ قراءة الملف واستيراد الأرقام والقنوات…")
+    progress = await message.reply_text("⏳ جارٍ قراءة الملف وتحليل الأرقام…")
     try:
         telegram_file = await context.bot.get_file(document.file_id)
         raw = bytes(await telegram_file.download_as_bytearray())
@@ -292,7 +313,135 @@ async def handle_import_document(update: Update, context: ContextTypes.DEFAULT_T
         await progress.edit_text(f"❌ {error}\n\nأرسل الملف الصحيح، أو اضغط إلغاء.", reply_markup=back)
         return
     good, bad = clean_numbers(data["numbers"])
-    result = await asyncio.to_thread(import_numbers_sync, good)
-    channel_lines = await import_channels(context.bot, data.get("forced_channels"))
+    channels = data.get("forced_channels")
     context.user_data["state"] = "main_menu"
-    await progress.edit_text(build_report(result, bad, channel_lines), reply_markup=back)
+
+    if not good:
+        channel_lines = await import_channels(context.bot, channels)
+        result = {"added": 0, "revived": 0, "existing": 0, "twofa_filled": 0, "failed": []}
+        await progress.edit_text(build_report(result, bad, channel_lines), reply_markup=back)
+        return
+
+    owner_user_id = message.from_user.id
+    _PENDING_IMPORTS[owner_user_id] = {"good": good, "bad": bad, "channels": channels}
+    await progress.edit_text(
+        f"📄 تم تحليل الملف: *{len(good):,}* رقم صالح"
+        + (f"، *{len(bad):,}* مرفوض" if bad else "")
+        + ".\n\n"
+        "اختر طريقة الاستيراد:\n\n"
+        "📥 *استيراد مباشر* — يحفظ جلسة بوت الإيميلات كما هي. نفس الجلسة "
+        "تعمل في البوتين معاً.\n\n"
+        "🔁 *أخذ الجلسة* — يفتح لكل رقم جلسة تيليجرام جديدة كلياً (مختلفة "
+        "تماماً عن جلسة بوت الإيميلات)، يطرد كل الجلسات الأخرى منها، ثم يحفظ "
+        "الجلسة الجديدة فقط. أبطأ (اتصال فعلي بتيليجرام لكل حساب) لكنه يفصل "
+        "الجلستين تماماً.",
+        parse_mode="Markdown",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔁 أخذ الجلسة", callback_data="os:emailbot_import:fresh")],
+            [InlineKeyboardButton("📥 استيراد مباشر (نفس الجلسة)", callback_data="os:emailbot_import:direct")],
+            [InlineKeyboardButton("🔙 إلغاء", callback_data="main_menu")],
+        ]),
+    )
+
+
+async def _mark_raksh_only(phone: str) -> None:
+    """يفرض raksh_only=TRUE على الرقم بعد تدويره، بصرف النظر عن المسار الذي
+    سجّله في المخزون (create_fresh_session لا يضبط هذا العلم بنفسه)."""
+    if not phone:
+        return
+    try:
+        with db_conn() as c:
+            c.execute(
+                "UPDATE number_stock SET raksh_only=TRUE, raksh_excluded=FALSE, "
+                "source_type='raksh' WHERE phone_number=%s",
+                (phone,),
+            )
+    except Exception:
+        _log.exception("تعذر وسم الرقم %s بـ raksh_only بعد أخذ الجلسة", phone)
+
+
+async def run_fresh_import(bot, owner_user_id: int, good: list) -> dict:
+    """لكل (phone, session, twofa): يفتح جلسة تيليجرام جديدة كلياً بدل حفظ
+    جلسة بوت الإيميلات نفسها، ثم يسجّلها في مخزون الرشق (راجع create_fresh_session
+    في new_session.py لتفاصيل المسارات الثلاثة حسب حالة 2FA)."""
+    result = {"added": 0, "pending": 0, "failed": []}
+    for phone, session, twofa in good:
+        try:
+            outcome = await create_fresh_session(
+                session,
+                notify_bot=bot,
+                notify_chat_id=owner_user_id,
+                known_2fa_password=twofa or None,
+            )
+        except Exception as exc:
+            _log.exception("أخذ الجلسة فشل للرقم %s", phone)
+            result["failed"].append((phone, f"خطأ غير متوقع ({type(exc).__name__})"))
+            continue
+        status = outcome.get("status")
+        resolved_phone = outcome.get("phone") or phone
+        if status == "success_secured":
+            await _mark_raksh_only(resolved_phone)
+            result["added"] += 1
+        elif status == "pending_2fa_reset":
+            await _mark_raksh_only(resolved_phone)
+            result["pending"] += 1
+        else:
+            result["failed"].append((phone, outcome.get("msg") or status or "فشل غير معروف"))
+        # فاصل بسيط بين كل حساب والذي يليه لتفادي ضغط متتالٍ على تيليجرام.
+        await asyncio.sleep(1.5)
+    return result
+
+
+def build_fresh_report(result: dict, bad: list, channel_lines: list) -> str:
+    out = [
+        "📥 نتيجة «أخذ الجلسة» من بوت الإيميلات",
+        "",
+        f"✅ جلسات جديدة ومختلفة كلياً، جاهزة للرشق: {result['added']:,}",
+    ]
+    if result["pending"]:
+        out.append(
+            f"⏳ بانتظار مهلة تيليجرام الرسمية لإعادة تعيين 2FA (نحو أسبوع): "
+            f"{result['pending']:,} — ستُستكمل تلقائياً دون تدخل"
+        )
+    rejected = list(bad) + list(result["failed"])
+    if rejected:
+        out.append(f"❌ مرفوضة/فشلت: {len(rejected):,}")
+        for phone, reason in rejected[:15]:
+            out.append(f"   • {phone}: {reason}")
+        if len(rejected) > 15:
+            out.append(f"   … و{len(rejected) - 15} أخرى")
+    out += ["", "📺 القنوات الإجبارية:"] + channel_lines
+    return "\n".join(out)[:3900]
+
+
+async def handle_emailbot_import_choice(update: Update, context: ContextTypes.DEFAULT_TYPE, q, data: str, user, is_own: bool) -> bool:
+    if not is_own or not data.startswith("os:emailbot_import:"):
+        return False
+    mode = data.rsplit(":", 1)[-1]
+    back = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 القائمة الرئيسية", callback_data="main_menu")]])
+    pending = _PENDING_IMPORTS.pop(user.id, None)
+    if not pending:
+        await q.edit_message_text("⚠️ انتهت صلاحية هذا الطلب (أو استُهلك مسبقاً). أعد إرسال الملف.", reply_markup=back)
+        return True
+
+    good, bad, channels = pending["good"], pending["bad"], pending["channels"]
+
+    if mode == "direct":
+        await q.edit_message_text("⏳ جارٍ الاستيراد المباشر…")
+        result = await asyncio.to_thread(import_numbers_sync, good)
+        channel_lines = await import_channels(context.bot, channels)
+        await q.edit_message_text(build_report(result, bad, channel_lines), reply_markup=back)
+        return True
+
+    if mode == "fresh":
+        await q.edit_message_text(
+            f"⏳ جارٍ أخذ جلسة جديدة مختلفة كلياً لكل رقم ({len(good):,})…\n"
+            "هذا أبطأ من الاستيراد المباشر لأنه اتصال فعلي بتيليجرام لكل حساب "
+            "على حدة (نحو ثانية ونصف بين كل حساب والذي يليه)."
+        )
+        result = await run_fresh_import(context.bot, user.id, good)
+        channel_lines = await import_channels(context.bot, channels)
+        await q.edit_message_text(build_fresh_report(result, bad, channel_lines), reply_markup=back)
+        return True
+
+    return False
