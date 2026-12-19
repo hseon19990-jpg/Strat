@@ -1501,6 +1501,48 @@ async def _handle_callback_group_01(update, context, q, data, user, is_own, is_s
             )
             return
 
+        if data == "os:top_balances" and is_own:
+            await q.edit_message_text(
+                "💎 *الأكثر نقاطاً وجواهر*\n\nاختر الترتيب:",
+                parse_mode=ParseMode.MARKDOWN,
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("💰 الأكثر نقاطاً", callback_data="os:top_bal:points")],
+                    [InlineKeyboardButton("💎 الأكثر جواهر", callback_data="os:top_bal:jewels")],
+                    [InlineKeyboardButton("🔙 رجوع", callback_data="owner_settings")],
+                ])
+            )
+            return
+
+        if data.startswith("os:top_bal:") and is_own:
+            kind = data.split(":", 2)[2]
+            if kind not in ("points", "jewels"):
+                return
+            order_col = "points" if kind == "points" else "jewels"
+            with db_conn() as c:
+                rows = c.execute(
+                    f"SELECT user_id, username, full_name, points, jewels FROM users "
+                    f"WHERE COALESCE({order_col}, 0) > 0 "
+                    f"ORDER BY {order_col} DESC, user_id ASC LIMIT 15"
+                ).fetchall()
+            title = "💰 أكثر 15 مستخدماً نقاطاً" if kind == "points" else "💎 أكثر 15 مستخدماً جواهر"
+            lines = [title, ""]
+            for i, r in enumerate(rows, 1):
+                name = (r["full_name"] or "").strip() or (f"@{r['username']}" if r["username"] else "بدون اسم")
+                uname = f" (@{r['username']})" if r["username"] and not name.startswith("@") else ""
+                pts = int(r["points"] or 0)
+                jw = Decimal(str(r["jewels"] or 0)).normalize()
+                jw_txt = format(jw, "f")
+                lines.append(f"{i}. {name}{uname}\n    🆔 {r['user_id']} | 💰 {pts:,} نقطة | 💎 {jw_txt} جوهرة")
+            if not rows:
+                lines.append("لا يوجد مستخدمون بعد.")
+            await q.edit_message_text(
+                "\n".join(lines),
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔙 رجوع", callback_data="os:top_balances")],
+                ])
+            )
+            return
+
         if data == "os:top_referrers" and is_own:
             rows = [
                 [InlineKeyboardButton("🕐 آخر 24 ساعة (من لحظة الضغط)", callback_data="os:top_ref:24h")],
@@ -1509,6 +1551,7 @@ async def _handle_callback_group_01(update, context, q, data, user, is_own, is_s
                 [InlineKeyboardButton("🗓 آخر شهر", callback_data="os:top_ref:month")],
                 [InlineKeyboardButton("🔄 تصفير العداد", callback_data="os:top_ref_reset_confirm")],
                 [InlineKeyboardButton("🔍 إحالات شخص معين", callback_data="os:ref_search_user")],
+                [InlineKeyboardButton("🔗 تعديل نقاط رابط الدعوة", callback_data="os:edit_referral")],
                 [InlineKeyboardButton("🔙 رجوع", callback_data="owner_settings")],
             ]
             await q.edit_message_text(

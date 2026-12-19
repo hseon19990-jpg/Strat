@@ -516,6 +516,7 @@ BUILTIN_DEFAULTS = {
         ("🔗 رابط بوت الإيميلات", "os:shutdown_link", 2),
         ("📱 استبدال الأرقام", "os:toggle_number_exchange", 2),
         ("🏆 الأكثر إرسالاً لرابط الدعوة", "os:top_referrers", 2),
+        ("💎 الأكثر نقاطاً وجواهر", "os:top_balances", 2),
         ("🎯 مسابقة رابط الدعوة", "os:referral_contest", 1),
         ("👑 خدمات أسطورية للأعضاء", "os:toggle_legendary_services", 1),
         ("💵 رصيد موقع الرشق", "os:site_balance", 1),
