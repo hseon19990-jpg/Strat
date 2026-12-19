@@ -28,6 +28,19 @@ from telegram.ext import ApplicationHandlerStop
 from . import shared as _shared
 globals().update({key: value for key, value in vars(_shared).items() if not key.startswith("__")})
 
+
+# get_setting/set_setting يعيشان في users.py وليسا في shared. هذه الوحدة تُستورد
+# مبكراً (من application.py) قبل أن يوزّع __init__ الأسماء المشتركة، فلا تصلها
+# الدالتان تلقائياً. نستوردهما عند الاستدعاء بدل الاعتماد على التوزيع.
+def get_setting(key):
+    from .users import get_setting as _get_setting
+    return _get_setting(key)
+
+
+def set_setting(key, value):
+    from .users import set_setting as _set_setting
+    return _set_setting(key, value)
+
 LITE_SETTING_KEY = "lite_mode"
 
 # ملاحظة تظهر في شاشات الإحالة (النقاط قد تُصفَّر، والإحالة تُحتسب من جديد عند إعادة التفعيل).
