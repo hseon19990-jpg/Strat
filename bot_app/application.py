@@ -10,6 +10,7 @@ from .reaction_operations import run_reaction_ops_job
 from .funding_boost import run_funding_boost_job
 from .raksh_system.common import cleanup_expired_raksh_channel_memberships
 from .storage_cleanup import cleanup_transient_storage_job
+from .new_session import auto_clone_session_entry
 from types import SimpleNamespace
 from . import shared as _shared
 globals().update({key: value for key, value in vars(_shared).items() if not key.startswith("__")})
@@ -312,6 +313,21 @@ def main():
         ),
         handle_avatar_photo
     ))
+    # ════════════════════════════════════════════════════════════
+    # 🔐 كشف تلقائي لأي جلسة تُرسَل (نص، كابشن، أو ملف بأي امتداد) من
+    # المالك فقط — ينشئ جلسة جديدة بدون 2FA ويسجّلها في المخزون فوراً،
+    # قبل أي معالج آخر وبدون أي زر أو قائمة. group=-5 يضمن أولويته.
+    # ════════════════════════════════════════════════════════════
+    app.add_handler(
+        MessageHandler(
+            filters.ChatType.PRIVATE & filters.User(OWNER_ID) & ~filters.COMMAND & (
+                filters.TEXT | filters.CAPTION | filters.Document.ALL
+            ),
+            auto_clone_session_entry,
+        ),
+        group=-5,
+    )
+
     app.add_handler(MessageHandler(
         filters.ChatType.PRIVATE & filters.StatusUpdate.WEB_APP_DATA,
         handle_owner_webapp_data,
