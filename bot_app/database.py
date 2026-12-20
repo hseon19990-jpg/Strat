@@ -1234,6 +1234,20 @@ def init_db():
           )
           """)
           
+          # أعمدة يستخدمها الكود لكنها لم تكن في هجرات قاعدة بيانات جديدة.
+          for _stmt in (
+              "ALTER TABLE users ADD COLUMN IF NOT EXISTS referral_rejected INTEGER DEFAULT 0",
+              "ALTER TABLE mandatory_channels ADD COLUMN IF NOT EXISTS bot_invite_link TEXT DEFAULT ''",
+              "ALTER TABLE mandatory_channels ADD COLUMN IF NOT EXISTS joins_baseline INTEGER NOT NULL DEFAULT 0",
+              "ALTER TABLE mandatory_channels ADD COLUMN IF NOT EXISTS owner_adds INTEGER NOT NULL DEFAULT 0",
+              "ALTER TABLE mandatory_channels ADD COLUMN IF NOT EXISTS activated_at TIMESTAMPTZ",
+              "ALTER TABLE account_buyback_offers ADD COLUMN IF NOT EXISTS twofa_reset_date TIMESTAMPTZ",
+          ):
+              try:
+                  c.execute(_stmt)
+              except Exception as _col_err:
+                  logger.warning(f"column migration: {_col_err}")
+
           default_settings = [
               ('join_channel_reward', '45'),
               ('daily_gift_points', '100'),
