@@ -195,6 +195,19 @@ def init_db():
               verified     INTEGER DEFAULT 0
           )""")
           c.execute("""
+          CREATE TABLE IF NOT EXISTS cloned_bots (
+              id            SERIAL PRIMARY KEY,
+              owner_user_id BIGINT NOT NULL,
+              bot_id        BIGINT NOT NULL UNIQUE,
+              bot_username  TEXT DEFAULT '',
+              bot_name      TEXT DEFAULT '',
+              token         TEXT NOT NULL,
+              schema_name   TEXT NOT NULL,
+              desired_state TEXT NOT NULL DEFAULT 'running',
+              last_error    TEXT DEFAULT '',
+              created_at    TIMESTAMP NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC')
+          )""")
+          c.execute("""
           CREATE TABLE IF NOT EXISTS first_seen (
               user_id       BIGINT PRIMARY KEY,
               first_seen_at TIMESTAMP NOT NULL DEFAULT (NOW() AT TIME ZONE 'UTC')
