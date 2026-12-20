@@ -90,6 +90,9 @@ class SmartCursor:
 _DB_RETRY_EXC = (psycopg2.OperationalError, psycopg2.InterfaceError)
 
 class _DBContext:
+    def __init__(self, autocommit=False):
+        self._autocommit = autocommit
+
     """
     مدير سياق آمن لاتصالات PostgreSQL.
     - يختبر الاتصال عند الاستحواذ ويعيد المحاولة مرة واحدة بعد reset_pool.
@@ -119,6 +122,10 @@ class _DBContext:
                     reset_pool()
                 else:
                     raise
+        if self._autocommit:
+            # كل أمر في معاملة مستقلة: فشل أمر هجرة لا يُفسد بقية الأوامر.
+            self._conn.commit()
+            self._conn.autocommit = True
         self._raw = self._conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
         return SmartCursor(self._raw)
 
@@ -141,6 +148,11 @@ class _DBContext:
                 self._raw.close()
             except Exception:
                 pass
+            if self._autocommit and self._conn is not None:
+                try:
+                    self._conn.autocommit = False
+                except Exception:
+                    conn_broken = True
             if self._conn is not None and self._pool is not None:
                 try:
                     self._pool.putconn(self._conn, close=conn_broken)
@@ -148,8 +160,8 @@ class _DBContext:
                     pass
         return False
 
-def db_conn():
-    return _DBContext()
+def db_conn(autocommit=False):
+    return _DBContext(autocommit=autocommit)
 
 def with_db_retry(fn, *args, **kwargs):
     """
@@ -168,7 +180,7 @@ def with_db_retry(fn, *args, **kwargs):
 
 def init_db():
       logger.info(f"🐘 PostgreSQL DB | DATABASE_URL configured: {bool(DATABASE_URL)}")
-      with db_conn() as c:
+      with db_conn(autocommit=True) as c:
           c.execute("""
           CREATE TABLE IF NOT EXISTS users (
               user_id      BIGINT PRIMARY KEY,
