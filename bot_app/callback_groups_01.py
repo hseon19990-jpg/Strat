@@ -307,6 +307,7 @@ async def _handle_callback_group_01(update, context, q, data, user, is_own, is_s
             pts = db_user["points"] if db_user else 0
             jewels = (db_user or {}).get("jewels") or 0
             menu_text = (
+                f"{MOVED_NOTICE}"
                 f"{_lm_notice}"
                 f"🏠 *القائمة الرئيسية*\n"
                 f"💰 رصيدك: {pts} نقطة\n"
@@ -2328,7 +2329,7 @@ async def _handle_callback_group_01(update, context, q, data, user, is_own, is_s
                 db_user = get_user(user.id)
                 pts = db_user["points"] if db_user else 0
                 await q.edit_message_text(
-                    f"✅ *تم تأكيد الاشتراك! أهلاً بك مجدداً.*\n\n💰 رصيدك: {pts} نقطة",
+                    f"{MOVED_NOTICE}✅ *تم تأكيد الاشتراك! أهلاً بك مجدداً.*\n\n💰 رصيدك: {pts} نقطة",
                     parse_mode=ParseMode.MARKDOWN,
                     reply_markup=main_menu_kb(is_own)
                 )

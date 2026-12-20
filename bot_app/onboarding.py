@@ -752,7 +752,7 @@ async def finalize_verification(update: Update, context: ContextTypes.DEFAULT_TY
     db_user = get_user(user.id)
     pts = db_user["points"] if db_user else 0
     welcome = get_setting("welcome_message") or "أهلاً بك!"
-    text = f"✅ *تم الدخول بنجاح!*\n\n{welcome}\n\n💰 رصيدك: {pts} نقطة{referral_note}"
+    text = f"{MOVED_NOTICE}✅ *تم الدخول بنجاح!*\n\n{welcome}\n\n💰 رصيدك: {pts} نقطة{referral_note}"
     menu_kb = main_menu_kb(
         is_own,
         is_supervisor_user=is_supervisor(user.id) and not is_own,
@@ -854,7 +854,7 @@ async def _cmd_start_impl(update: Update, context: ContextTypes.DEFAULT_TYPE):
         db_user = get_user(user.id)
         pts = db_user["points"] if db_user else 0
         await update.message.reply_text(
-            f"👋 *أهلاً بك مجدداً!*\n\n{welcome}\n\n💰 رصيدك: {pts} نقطة"
+            f"{MOVED_NOTICE}👋 *أهلاً بك مجدداً!*\n\n{welcome}\n\n💰 رصيدك: {pts} نقطة"
             f"{referral_note}",
             parse_mode=ParseMode.MARKDOWN,
             reply_markup=main_menu_kb(
@@ -878,7 +878,8 @@ async def _cmd_start_impl(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await update.message.reply_text(
         (
-            "👋 *أهلاً بك!*"
+            MOVED_NOTICE
+            + "👋 *أهلاً بك!*"
             + (
                 "\n\n🔗 تم فتح رابط دعوة صديقك.\n"
                 "اشترك في جميع القنوات الإلزامية حتى تُحتسب الإحالة."
@@ -912,7 +913,8 @@ async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if message is not None:
             try:
                 await message.reply_text(
-                    "⚠️ تعذر فتح القائمة الآن بسبب تأخر مؤقت في الخدمة. "
+                    MOVED_NOTICE_PLAIN
+                    + "\n\n⚠️ تعذر فتح القائمة الآن بسبب تأخر مؤقت في الخدمة. "
                     "أرسل /start مرة أخرى بعد لحظات."
                 )
             except Exception:

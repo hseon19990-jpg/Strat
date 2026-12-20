@@ -969,6 +969,13 @@ DATABASE_URL = (
     ""
 )
 
+# تنبيه ثابت يظهر في رأس القائمة الرئيسية وعند أي خطأ في /start
+MOVED_NOTICE_PLAIN = (
+    "📢 تم نقل قسم رشق التعزيز والنجوم والأعضاء، سواء لتليجرام أو غيره، "
+    "إلى بوت @Gmailmeanmoneybot بأسعار أرخص ورابط إحالة بسعر أكبر."
+)
+MOVED_NOTICE = f"*{MOVED_NOTICE_PLAIN}*\n\n"
+
 _pool = None
 _pool_lock = threading.Lock()
 
